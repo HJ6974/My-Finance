@@ -454,3 +454,63 @@ button.kpi{cursor:pointer} button.kpi:hover{border-color:var(--accent)}
   .xls thead tr.hd th{font-size:11.5px;word-break:break-word}
   .xls .dcol{min-width:64px}
 }
+
+/* ───── 홈 v3 (단순) ───── */
+.home3{display:flex;flex-direction:column;gap:12px}
+.home3 .card{margin:0}
+.big3{display:grid;gap:10px}
+.bcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;box-shadow:var(--shadow)}
+@media (prefers-color-scheme: light){.bcard{border-color:transparent}}
+.bcard.hl{background:color-mix(in srgb,var(--accent) 9%,var(--card))}
+.bl{font-size:13px;color:var(--sub)}
+.bv{font-size:30px;font-weight:800;letter-spacing:-.02em;margin:2px 0 4px}
+.bs{font-size:13px;color:var(--sub);margin-top:2px;display:block;text-align:left;font:inherit;font-size:13px}
+.bs b{color:var(--ink)} .bs b.pos{color:var(--good)} .bs b.neg{color:var(--warn)}
+.link-ish{cursor:pointer;padding:0;background:none;border:0;text-decoration:underline dotted;text-underline-offset:3px}
+.w2{display:grid;gap:12px}
+.wh{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;font-size:15px}
+.wrow{display:grid;grid-template-columns:110px 1fr 90px 40px;gap:10px;align-items:center;padding:6px 0;font-size:14px}
+.wn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb{height:8px;background:var(--chip);border-radius:4px;overflow:hidden}
+.wb i{display:block;height:100%;border-radius:4px}
+.wv{text-align:right;font-weight:700} .wp{text-align:right;color:var(--sub);font-size:12px}
+table.plain{width:100%;border-collapse:collapse;font-size:14px}
+table.plain td,table.plain th{padding:7px 6px;text-align:left}
+table.plain .r{text-align:right}
+table.plain tr.dh th{font-size:12px;color:var(--sub);font-weight:600;padding-top:14px;border-bottom:1px solid var(--line)}
+table.plain tr.dh:first-child th{padding-top:4px}
+table.plain tr.lr{cursor:pointer} table.plain tr.lr:hover td{background:var(--chip)}
+table.plain td.muted{color:var(--sub);font-size:13px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.plain tr.lr td:first-child{width:8px;padding:0}
+@media (min-width:960px){
+  .big3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .bv{font-size:34px}
+  .w2{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}
+}
+@media (max-width:959px){ .wrow{grid-template-columns:90px 1fr 82px 34px;gap:8px} .bv{font-size:28px} }
+
+/* ───── 월간표 v3 (단순) ───── */
+.sheet3{display:flex;flex-direction:column;gap:12px}
+.sheet3 .card{margin:0}
+.strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.strip>div{background:var(--card);padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.strip>div.hl{background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+.strip span{font-size:12px;color:var(--sub)} .strip b{font-size:16px;white-space:nowrap}
+@media (min-width:960px){.strip{grid-template-columns:repeat(6,minmax(0,1fr))}.strip b{font-size:19px}}
+.xls.x3 thead th{background:var(--chip);color:var(--ink);font-weight:600;font-size:12px;text-align:right;white-space:nowrap}
+.xls.x3 thead th.dcol{text-align:left}
+.xls.x3 td.c{color:var(--ink)}
+.xls.x3 .sum{background:var(--bg);font-weight:700}
+.xls.x3 tfoot td,.xls.x3 tfoot th{border-top:2px solid var(--ink);background:var(--chip);font-weight:800}
+.xls.x3 tr.today td,.xls.x3 tr.today th{background:color-mix(in srgb,var(--accent) 14%,var(--card))}
+.xls.x3 tr.we td,.xls.x3 tr.we th.dcol{background:var(--card)}
+.xls.x3 tr.we th.dcol{color:var(--warn)}
+.xls.x3 tfoot{position:sticky;bottom:0;z-index:2}
+details.more summary{cursor:pointer;font-weight:700;font-size:14px}
+.more2{display:grid;gap:16px;margin-top:12px}
+.mh{font-size:13px;color:var(--sub);margin-bottom:4px}
+table.st th,table.st td{text-align:right;border-top:1px solid var(--line);font-size:13px;white-space:nowrap}
+table.st th:first-child{text-align:left}
+table.st thead th{border-top:0;color:var(--sub);font-weight:500;font-size:12px}
+table.st tr.cur td,table.st tr.cur th{background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+@media (min-width:960px){.more2{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}}

@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v16';
+const APP_VERSION = 'v17';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -8,7 +8,7 @@ const DEFAULT_SETTINGS = {
   startBalance: 0,
   currency: 'AUD',
   categories: ['Groceries', 'Eating out', 'Necessities', 'Entertainment', 'Transport', 'Uber&Lime', 'etc'],
-  fixedCats: ['Rent', 'Bill', 'Phone'],
+  fixedCats: ['Rent', 'Bill', 'Phone', 'Gym'],
   jobs: [{ id: 'j1', name: 'Job 1', rate: 30, satL: 1.25, sunL: 1.5, otL: 1.5, payg: 0, super: 0.12 }],
   recurring: [],
 };
@@ -166,61 +166,40 @@ const wide = () => mq.matches;
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 
 function renderHome() {
-  const m = S.month, s = sums(monthTx(m)), today = todayStr(), curM = ym(today), set = S.settings;
+  const m = S.month, list = monthTx(m), s = sums(list), today = todayStr(), curM = ym(today), set = S.settings;
   const opening = openingOf(m), budget = r2(opening + s.income - s.spend), saving = r2(s.income - s.spend);
-  const inc = monthTx(m).filter(t => t.kind === 'income'), kr = inc.filter(t => t.src === 'KR').reduce((a, t) => a + t.amount, 0), au = s.income - kr;
   const pct = (a, b) => { if (!b) return '—'; const x = Math.round(a / b * 100); return (x < 0 ? '−' : '') + Math.abs(x) + '%'; };
   const free = m === curM ? freeMoney() : null;
-  const kpi = (label, v, sub, cls = '', id = '') => `<${id ? `button id="${id}"` : 'div'} class="kpi ${cls}"><div class="label">${label}</div><div class="kv num ${v < 0 ? 'neg' : ''}">${money(v)}</div><div class="ks">${sub}</div></${id ? 'button' : 'div'}>`;
-  const kpis = [
-    kpi('수입', s.income, `KR ${money(kr)} · AU ${money(au)}`),
-    kpi('생활비', s.expense, `수입의 ${pct(s.expense, s.income)}`, 'k-var'),
-    kpi('고정비', s.fixed, `수입의 ${pct(s.fixed, s.income)}`, 'k-fix'),
-    kpi(`저축 (${pct(saving, s.income)})`, saving, '수입 − 생활비 − 고정비', 'k-save'),
-    kpi(m < curM ? 'Budget (월말)' : 'Budget', budget, `월초 ${money(opening)} + 수입 − 지출`, 'k-bud'),
-    free ? kpi('실제 여유 돈 ⓘ', free.value, `Budget − ${free.untilLabel} 고정비 ${money(free.fixed)}`, 'k-free', 'freeTile') : '',
-  ].join('');
-
-  // 페이스 (이번 달일 때만)
-  let pace = '';
-  if (m === curM) {
-    const w = weekPace(), mp = monthPace();
-    pace = `<div class="card pace-card h-pace"><div class="h2">생활비 페이스 <span class="label">같은 시점끼리 비교</span></div><div class="pace-2">
-      ${paceRow('이번 주', `${+w.start.slice(5, 7)}/${+w.start.slice(8)}(월)~오늘`, w.cur, w.avgTo, w.avgFull, w.n, '주')}
-      ${paceRow('이번 달', `${parseD(today).getDate()}일째`, mp.cur, mp.avgTo, mp.avgFull, mp.n, '달')}</div></div>`;
-  }
-
-  // 생활비 카테고리 (고정비 제외)
-  const pm = addMonths(m, -1), cut = m === curM ? pm + '-' + pad(Math.min(parseD(today).getDate(), daysInMonth(pm))) : pm + '-31';
-  const prev = sums(monthTx(pm).filter(t => t.date <= cut));
-  const bud = set.budgets || {}, pace01 = m === curM ? parseD(today).getDate() / daysInMonth(m) : m < curM ? 1 : 0;
-  const vc = [...set.categories, ...Object.keys(s.byCat).filter(c => !set.categories.includes(c) && !set.fixedCats.includes(c) && monthTx(m).some(t => t.kind === 'expense' && t.cat === c))];
-  const max = Math.max(1, ...vc.map(c => s.byCat[c] || 0));
-  const rows = vc.filter(c => s.byCat[c] || bud[c]).sort((a, b) => (s.byCat[b] || 0) - (s.byCat[a] || 0)).map(c => {
-    const v = s.byCat[c] || 0, d = v - (prev.byCat[c] || 0), b = bud[c], over = b && v > b;
-    const w = b ? Math.min(v / b, 1) * 100 : v / max * 100;
-    return `<div class="crow ${over ? 'over' : ''}"><span class="cn"><i style="background:${colorOf(c)}"></i>${esc(c)}</span>
-      <div class="bar"><i style="width:${w}%;background:${over ? 'var(--warn)' : colorOf(c)}"></i>${b && pace01 > 0 && pace01 < 1 ? `<s style="left:${pace01 * 100}%"></s>` : ''}</div>
-      <span class="cv num">${money(v)}</span><span class="cp num">${pct(v, s.expense)}</span>
-      <span class="cdl num ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${b ? `${over ? '초과 ' + money(v - b) : '남음 ' + money(b - v)}` : (d ? (d > 0 ? '▲' : '▼') + money(Math.abs(d)) : '—')}</span></div>`;
-  }).join('');
-
-  // 최근 6개월 표
-  const months = Array.from({ length: 6 }, (_, i) => addMonths(m, i - 5)).filter(x => monthTx(x).length);
-  const mrows = months.map(x => { const o = sums(monthTx(x)), sv = o.income - o.spend;
-    return `<tr class="${x === m ? 'cur' : ''}" data-goto="${x}"><th>${+x.slice(5)}월</th><td>${money(o.income)}</td><td class="tv">${money(o.expense)}</td><td>${money(o.fixed)}</td><td class="${sv < 0 ? 'neg' : ''}">${money(sv)}</td><td class="${sv < 0 ? 'neg' : 'pos'}"><b>${pct(sv, o.income)}</b></td></tr>`; }).join('');
-
-  view.innerHTML = `<div class="home2">
-    <div class="kpis ${free ? 'n6' : 'n5'}">${kpis}</div>
-    ${pace}
-    <div class="h-row">
-      <div class="card"><div class="h2">생활비 카테고리 <span class="label">${Object.keys(bud).length ? '예산 있는 항목은 남은 금액 · ' : ''}오른쪽: ${m === curM ? '지난달 같은 날짜까지 대비' : '지난달 대비'}</span></div>
-        ${rows || '<div class="empty">이 달 생활비 기록이 없어요</div>'}
-        <div class="c-foot"><span>생활비 합계</span><b class="num">${money(s.expense)}</b></div></div>
-      <div class="card"><div class="h2">월별 요약 <span class="label">달을 누르면 이동</span></div>
-        <table class="mtab num"><thead><tr><th></th><th>수입</th><th>생활비</th><th>고정비</th><th>저축</th><th>저축률</th></tr></thead><tbody>${mrows}</tbody></table></div>
-    </div></div>`;
-  view.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => { S.month = b.dataset.goto; render(); });
+  // 평소 대비 한 줄 (이번 달만)
+  let paceLine = '';
+  if (m === curM) { const mp = monthPace(); if (mp.avgTo !== null) { const d = mp.cur - mp.avgTo;
+    paceLine = Math.abs(d) < 5 ? '생활비는 평소 이맘때와 비슷해요' : `생활비가 평소 이맘때보다 <b class="${d > 0 ? 'neg' : 'pos'}">${money(Math.abs(d))} ${d > 0 ? '많아요' : '적어요'}</b>`; } }
+  const big = `<div class="big3">
+    <div class="bcard"><div class="bl">${+m.slice(5)}월에 쓴 돈</div><div class="bv num">${money(s.spend)}</div>
+      <div class="bs">생활비 <b>${money(s.expense)}</b> + 고정비 <b>${money(s.fixed)}</b></div>${paceLine ? `<div class="bs">${paceLine}</div>` : ''}</div>
+    <div class="bcard hl"><div class="bl">${m < curM ? '월말에 남은 돈' : '남은 돈 (Budget)'}</div><div class="bv num ${budget < 0 ? 'neg' : ''}">${money(budget)}</div>
+      <div class="bs">월초 ${money(opening)} + 수입 − 쓴 돈</div>${free ? `<button class="bs link-ish" id="freeTile">앞으로 나갈 고정비 빼면 <b>${money(free.value)}</b> ⓘ</button>` : ''}</div>
+    <div class="bcard"><div class="bl">수입</div><div class="bv num">${money(s.income)}</div>
+      <div class="bs">저축 <b class="${saving < 0 ? 'neg' : 'pos'}">${money(saving)} (${pct(saving, s.income)})</b></div></div>
+  </div>`;
+  // 어디에 썼나
+  const byCat = (kind, cats) => { const o = {}; for (const t of list) if (t.kind === kind) o[t.cat] = (o[t.cat] || 0) + t.amount;
+    return Object.entries(o).filter(([, v]) => v).sort((a, b) => b[1] - a[1]); };
+  const where = (title, rows, total, color) => `<div class="card wcard"><div class="wh"><b>${title}</b><b class="num">${money(total)}</b></div>
+    ${rows.length ? rows.map(([c, v]) => `<div class="wrow"><span class="wn">${esc(c)}</span><span class="wb"><i style="width:${v / rows[0][1] * 100}%;background:${color}"></i></span><span class="wv num">${money(v)}</span><span class="wp num">${pct(v, total)}</span></div>`).join('') : '<div class="empty">없음</div>'}</div>`;
+  // 쓴 목록
+  const tx = list.filter(t => t.kind !== 'income').sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
+  const byDay = {}; tx.forEach(t => (byDay[t.date] ||= []).push(t));
+  const days = Object.entries(byDay);
+  const shown = S.homeAll ? days : days.slice(0, 7);
+  const listHTML = days.length ? `<table class="plain">${shown.map(([d, ts]) => `<tr class="dh"><th colspan="3">${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]})</th><th class="r num">${money(ts.reduce((a, t) => a + t.amount, 0))}</th></tr>
+      ${ts.map(t => `<tr class="lr" data-id="${esc(t.id)}"><td></td><td>${esc(t.cat)}${t.kind === 'fixed' ? ' <span class="tag">고정</span>' : ''}</td><td class="muted">${esc(t.memo || '')}</td><td class="r num">${money(t.amount)}</td></tr>`).join('')}`).join('')}</table>
+      ${days.length > 7 ? `<button class="link" id="moreDays" style="margin-top:8px">${S.homeAll ? '접기' : `나머지 ${days.length - 7}일 더 보기`}</button>` : ''}` : '<div class="empty">이 달 지출 기록이 없어요</div>';
+  view.innerHTML = `<div class="home3">${big}
+    <div class="w2">${where('생활비 · 어디에 썼나', byCat('expense'), s.expense, 'var(--accent)')}${where('고정비', byCat('fixed'), s.fixed, '#8b8f97')}</div>
+    <div class="card"><div class="wh"><b>${+m.slice(5)}월 쓴 목록</b><span class="small">눌러서 수정</span></div>${listHTML}</div></div>`;
+  view.querySelectorAll('tr.lr').forEach(r => r.onclick = () => openSheet(S.tx.find(t => t.id === r.dataset.id)));
+  $('#moreDays') && ($('#moreDays').onclick = () => { S.homeAll = !S.homeAll; renderHome(); });
   $('#freeTile') && ($('#freeTile').onclick = () => alertBox(freeExplain(free)));
 }
 
@@ -384,100 +363,61 @@ function calHTML(m, list) {
     <div class="legend"><span>칸 색이 진할수록 생활비가 많은 날</span><span><i class="df"></i>고정비</span><span><i class="di"></i>수입</span></div></div>`;
 }
 
-/* ───── 월간표 (엑셀처럼 날짜 × 카테고리) ───── */
+/* ───── 월간표 (엑셀처럼 날짜 × 카테고리, 단순) ───── */
 function renderSheet() {
   const m = S.month, today = todayStr(), dim = daysInMonth(m), list = monthTx(m), set = S.settings;
-  const known = [...set.categories, ...set.fixedCats];
-  const extraVar = [...new Set(list.filter(t => t.kind === 'expense' && !set.categories.includes(t.cat)).map(t => t.cat))];
-  const extraFix = [...new Set(list.filter(t => t.kind === 'fixed' && !set.fixedCats.includes(t.cat)).map(t => t.cat))];
-  const vcols = [...set.categories, ...extraVar], fcols = [...set.fixedCats, ...extraFix];
-  const cell = {}; // date|kind|cat → sum
-  for (const t of list) { const k = t.date + '|' + (t.kind === 'income' ? 'income' : t.kind) + '|' + (t.kind === 'income' ? '' : t.cat); cell[k] = (cell[k] || 0) + t.amount; }
-  const get = (d, kind, c = '') => cell[d + '|' + kind + '|' + c] || 0;
-  const days = Array.from({ length: dim }, (_, i) => m + '-' + pad(i + 1));
+  const vcols = [...set.categories, ...new Set(list.filter(t => t.kind === 'expense' && !set.categories.includes(t.cat)).map(t => t.cat))];
+  const fcols = [...set.fixedCats, ...new Set(list.filter(t => t.kind === 'fixed' && !set.fixedCats.includes(t.cat)).map(t => t.cat))];
+  const cell = {};
+  for (const t of list) if (t.kind !== 'income') { const k = t.date + '|' + t.kind + '|' + t.cat; cell[k] = (cell[k] || 0) + t.amount; }
+  const get = (d, kind, c) => cell[d + '|' + kind + '|' + c] || 0;
   const f2 = v => v ? v.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
-  const colTot = c => list.filter(t => t.kind === 'expense' && t.cat === c).reduce((a, t) => a + t.amount, 0);
-  const fixTot = c => list.filter(t => t.kind === 'fixed' && t.cat === c).reduce((a, t) => a + t.amount, 0);
-  const pm = addMonths(m, -1), plist = monthTx(pm);
-  const pTot = (kind, c) => plist.filter(t => t.kind === kind && t.cat === c).reduce((a, t) => a + t.amount, 0);
-  const s = sums(list), opening = openingOf(m), budget = r2(opening + s.income - s.spend);
-  const kr = list.filter(t => t.kind === 'income' && t.src === 'KR').reduce((a, t) => a + t.amount, 0);
-  const au = s.income - kr, bud = set.budgets || {};
-  let cum = 0, wk = null; const wkRows = [];
-  const newWk = () => ({ v: Object.fromEntries(vcols.map(c => [c, 0])), f: Object.fromEntries(fcols.map(c => [c, 0])), from: null, to: null });
-  const wkRow = w => { const vs = vcols.reduce((a, c) => a + w.v[c], 0), fs = fcols.reduce((a, c) => a + w.f[c], 0);
-    return `<tr class="wk"><th class="dcol">주 합계<span>${+w.from.slice(8)}~${+w.to.slice(8)}일</span></th>${vcols.map(c => `<td>${f2(w.v[c])}</td>`).join('')}<td class="sum">${f2(vs)}</td><td class="cum"></td><td class="gap"></td>${fcols.map(c => `<td class="fx">${f2(w.f[c])}</td>`).join('')}<td class="sum fsum">${f2(fs)}</td></tr>`; };
-  const rows = days.map((d, i) => {
-    const dt = parseD(d), dow = dt.getDay(), v = vcols.reduce((a, c) => a + get(d, 'expense', c), 0), fx = fcols.reduce((a, c) => a + get(d, 'fixed', c), 0);
-    cum += v; wk ||= newWk(); wk.from ||= d; wk.to = d;
-    vcols.forEach(c => wk.v[c] += get(d, 'expense', c)); fcols.forEach(c => wk.f[c] += get(d, 'fixed', c));
-    let out = `<tr class="${d === today ? 'today' : ''} ${d > today ? 'future' : ''} ${dow === 0 || dow === 6 ? 'we' : ''}">
-      <th class="dcol">${dt.getDate()} <span>${WD[dow]}</span></th>
-      ${vcols.map(c => { const x = get(d, 'expense', c); return `<td class="c" data-cell="${d}|expense|${esc(c)}">${f2(x)}</td>`; }).join('')}
-      <td class="sum">${f2(v)}</td><td class="cum">${d <= today ? f2(cum) : ''}</td>
-      <td class="gap"></td>${fcols.map(c => { const x = get(d, 'fixed', c); return `<td class="c fx" data-cell="${d}|fixed|${esc(c)}">${f2(x)}</td>`; }).join('')}<td class="sum fsum">${f2(fx)}</td>
-</tr>`;
-    if ((dow === 0 || i === days.length - 1) && wk.from <= today) { out += wkRow(wk); }
-    if (dow === 0 || i === days.length - 1) wk = null;
-    return out;
-  }).join('');
-  const tot = vcols.map(colTot), vsum = tot.reduce((a, b) => a + b, 0), ftot = fcols.map(fixTot);
-  const pv = vcols.map(c => pTot('expense', c)), pf = fcols.map(c => pTot('fixed', c));
-  const hasBud = vcols.some(c => bud[c]);
-  // ── 아래 집계 줄들
-  const isCur = m === ym(today), dEl = isCur ? parseD(today).getDate() : dim;
-  const cmpCut = isCur ? pm + '-' + pad(Math.min(dEl, daysInMonth(pm))) : pm + '-31';
-  const cnt = (kind, c) => list.filter(t => t.kind === kind && t.cat === c && t.amount > 0).length;
-  const pCmp = (kind, c) => plist.filter(t => t.kind === kind && t.cat === c && t.date <= cmpCut).reduce((a, t) => a + t.amount, 0);
-  const fd = S.tx.reduce((a, t) => t.date < a ? t.date : a, '9999');
-  const avgMs = [1, 2, 3].map(i => addMonths(m, -i)).filter(x => x + '-01' >= fd.slice(0, 8) + '01' && monthTx(x).length);
-  const avg3 = (kind, c) => avgMs.length ? avgMs.reduce((a, x) => a + monthTx(x).filter(t => t.kind === kind && t.cat === c).reduce((b, t) => b + t.amount, 0), 0) / avgMs.length : 0;
-  const upFix = c => { let sum = 0; for (const r of set.recurring || []) if (r.cat === c) { let d = r.next, g = 0; while (d && ym(d) === m && g++ < 40) { if (d > today) sum += r.amount; d = nextDate(r, d); } } return sum; };
-  const pctf = (a, b) => b && a ? Math.round(a / b * 100) + '%' : '';
-  const dlt = d => Math.abs(d) < 0.005 ? '' : `<span class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'}${f2(Math.abs(d))}</span>`;
-  const R = (label, vv, vs, fv, fs, cls = 'sub', title = '') => `<tr class="${cls}"><th class="dcol" title="${title}">${label}</th>${vv.map(x => `<td>${x}</td>`).join('')}<td class="sum">${vs}</td><td class="cum"></td><td class="gap"></td>${fv.map(x => `<td class="fx">${x}</td>`).join('')}<td class="sum fsum">${fs}</td></tr>`;
-  const vc = vcols.map(c => cnt('expense', c)), fcn = fcols.map(c => cnt('fixed', c));
-  const vcmp = vcols.map(c => pCmp('expense', c)), fcmp = fcols.map(c => pCmp('fixed', c));
-  const va3 = vcols.map(c => avg3('expense', c)), fa3 = fcols.map(c => avg3('fixed', c));
-  const sumA = a => a.reduce((x, y) => x + y, 0);
-  const vproj = tot.map(x => dEl ? x / dEl * dim : 0), fproj = fcols.map((c, i) => ftot[i] + upFix(c));
-  let foot = R('합계', tot.map(f2), f2(vsum), ftot.map(f2), f2(s.fixed), 'tot');
-  foot += R('횟수', vc.map(x => x ? x + '회' : ''), sumA(vc) ? sumA(vc) + '회' : '', fcn.map(x => x ? x + '회' : ''), sumA(fcn) ? sumA(fcn) + '회' : '', 'sub', '이 달 기록 건수');
-  foot += R('1회 평균', tot.map((x, i) => vc[i] ? f2(x / vc[i]) : ''), sumA(vc) ? f2(vsum / sumA(vc)) : '', ftot.map(() => ''), '', 'sub', '합계 ÷ 횟수');
-  foot += R('비중', tot.map(x => pctf(x, vsum)), '', ftot.map(x => pctf(x, s.fixed)), '');
-  foot += R(isCur ? '지난달 같은 날까지' : '지난달', vcmp.map(f2), f2(sumA(vcmp)), fcmp.map(f2), f2(sumA(fcmp)), 'sub', isCur ? `지난달 1일~${dEl}일` : '지난달 전체');
-  foot += R('증감', tot.map((x, i) => dlt(x - vcmp[i])), dlt(vsum - sumA(vcmp)), ftot.map((x, i) => dlt(x - fcmp[i])), dlt(s.fixed - sumA(fcmp)), 'sub dl');
-  if (avgMs.length) foot += R(`${avgMs.length}개월 평균`, va3.map(f2), f2(sumA(va3)), fa3.map(f2), f2(sumA(fa3)), 'sub', avgMs.map(x => +x.slice(5) + '월').join(', ') + ' 평균 (한 달 전체)');
-  if (isCur) foot += R('월말 예상', vproj.map((x, i) => `<span class="${va3[i] && x > va3[i] * 1.1 ? 'warnc' : ''}">${f2(x)}</span>`), `<span class="${sumA(va3) && sumA(vproj) > sumA(va3) * 1.1 ? 'warnc' : ''}">${f2(sumA(vproj))}</span>`, fproj.map(f2), f2(sumA(fproj)), 'sub proj', '생활비: 지금 속도대로 쓰면 / 고정비: 남은 반복 고정비 포함');
-  if (hasBud) foot += R('예산 남음', vcols.map((c, i) => bud[c] ? `<span class="${tot[i] > bud[c] ? 'warnc' : ''}">${tot[i] > bud[c] ? '−' : ''}${f2(Math.abs(bud[c] - tot[i])) || '0.00'}</span>` : ''), '', fcols.map(() => ''), '', 'sub', '예산 − 합계');
-  const sumBox = [['월초 (Opening)', opening], ['수입 KR', kr], ['수입 AU', au], ['생활비', -s.expense], ['고정비', -s.fixed], ['총지출', -s.spend], [`저축 (${s.income ? (s.income < s.spend ? '−' : '') + Math.abs(Math.round((s.income - s.spend) / s.income * 100)) + '%' : '—'})`, s.income - s.spend], ['Budget', budget]];
-  view.innerHTML = `<div class="sheet-wrap">
-    <div class="card sheet-top">
-      <div class="usebar-h"><b>쓸 수 있던 돈 ${money(opening + s.income)} 중 <span class="${budget < 0 ? 'neg' : ''}">${money(s.spend)} 사용</span></b><span class="small">${opening + s.income > 0 ? Math.round(s.spend / (opening + s.income) * 100) + '%' : ''} · 남은 Budget ${money(budget)}</span></div>
-      <div class="usebar"><i class="uv" style="width:${Math.min(100, (s.expense / Math.max(opening + s.income, s.spend, 1)) * 100)}%" title="생활비 ${money(s.expense)}"></i><i class="uf" style="width:${Math.min(100, (s.fixed / Math.max(opening + s.income, s.spend, 1)) * 100)}%" title="고정비 ${money(s.fixed)}"></i></div>
-      <div class="legend"><span><i style="background:var(--accent)"></i>생활비 ${money(s.expense)}</span><span><i style="background:${FIXED_COLOR}"></i>고정비 ${money(s.fixed)}</span><span><i style="background:var(--chip);border:1px solid var(--line)"></i>남은 Budget</span></div>
-      <div class="sheet-sum">${sumBox.map(([k, v], i) => `<div class="ss ${i === 7 ? 'hl' : ''}"><span>${k}</span><b class="num ${v < 0 ? 'neg' : ''}">${money(v)}</b></div>`).join('')}</div></div>
-    <div class="card tbl-card"><div class="xls-scroll"><table class="xls">
-      <thead><tr class="grp"><th class="dcol"></th><th colspan="${vcols.length + 2}" class="g-var">생활비</th><th class="gap"></th><th colspan="${fcols.length + 1}" class="g-fix">고정비</th></tr>
-        <tr class="hd"><th class="dcol">날짜</th>${vcols.map(c => `<th><i style="background:${colorOf(c)}"></i>${esc(c)}</th>`).join('')}<th class="sum">생활비 합계</th><th class="cum">누적</th><th class="gap"></th>${fcols.map(c => `<th class="fx">${esc(c)}</th>`).join('')}<th class="sum fsum">고정비 합계</th></tr></thead>
+  const days = Array.from({ length: dim }, (_, i) => m + '-' + pad(i + 1));
+  const s = sums(list), opening = openingOf(m), budget = r2(opening + s.income - s.spend), saving = s.income - s.spend;
+  const pct = (a, b) => { if (!b) return '—'; const x = Math.round(a / b * 100); return (x < 0 ? '−' : '') + Math.abs(x) + '%'; };
+  const tot = c => list.filter(t => t.kind === 'expense' && t.cat === c).reduce((a, t) => a + t.amount, 0);
+  const ftot = c => list.filter(t => t.kind === 'fixed' && t.cat === c).reduce((a, t) => a + t.amount, 0);
+  const rows = days.map(d => { const dt = parseD(d), dow = dt.getDay(), v = vcols.reduce((a, c) => a + get(d, 'expense', c), 0), f = fcols.reduce((a, c) => a + get(d, 'fixed', c), 0);
+    return `<tr class="${d === today ? 'today' : ''} ${dow === 0 || dow === 6 ? 'we' : ''}"><th class="dcol">${dt.getDate()} <span>${WD[dow]}</span></th>
+      ${vcols.map(c => `<td class="c" data-cell="${d}|expense|${esc(c)}">${f2(get(d, 'expense', c))}</td>`).join('')}<td class="sum">${f2(v)}</td>
+      <td class="gap"></td>${fcols.map(c => `<td class="c" data-cell="${d}|fixed|${esc(c)}">${f2(get(d, 'fixed', c))}</td>`).join('')}<td class="sum">${f2(f)}</td></tr>`; }).join('');
+  const strip = [['월초', opening], ['수입', s.income], ['생활비', s.expense], ['고정비', s.fixed], [`저축 (${pct(saving, s.income)})`, saving], ['Budget', budget]];
+  // 접어 두는 통계
+  const pm = addMonths(m, -1), plist = monthTx(pm), isCur = m === ym(today), dEl = isCur ? parseD(today).getDate() : dim;
+  const cut = isCur ? pm + '-' + pad(Math.min(dEl, daysInMonth(pm))) : pm + '-31';
+  const prevC = c => plist.filter(t => t.kind === 'expense' && t.cat === c && t.date <= cut).reduce((a, t) => a + t.amount, 0);
+  const cntC = c => list.filter(t => t.kind === 'expense' && t.cat === c).length;
+  const statRows = vcols.filter(c => tot(c) || prevC(c)).map(c => { const v = tot(c), p = prevC(c), n = cntC(c), d = v - p;
+    return `<tr><th>${esc(c)}</th><td>${money(v)}</td><td>${n ? n + '회' : ''}</td><td>${n ? money(v / n) : ''}</td><td>${money(p)}</td><td class="${d > 0.005 ? 'neg' : d < -0.005 ? 'pos' : ''}">${Math.abs(d) < 0.005 ? '' : (d > 0 ? '+' : '−') + money(Math.abs(d)).replace('−', '')}</td></tr>`; }).join('');
+  const months = Array.from({ length: 6 }, (_, i) => addMonths(m, i - 5)).filter(x => monthTx(x).length);
+  const mRows = months.map(x => { const o = sums(monthTx(x)), sv = o.income - o.spend;
+    return `<tr class="${x === m ? 'cur' : ''}"><th>${+x.slice(5)}월</th><td>${money(o.income)}</td><td>${money(o.expense)}</td><td>${money(o.fixed)}</td><td class="${sv < 0 ? 'neg' : ''}">${money(sv)} (${pct(sv, o.income)})</td></tr>`; }).join('');
+  view.innerHTML = `<div class="sheet3">
+    <div class="strip">${strip.map(([k, v], i) => `<div class="${i === 5 ? 'hl' : ''}"><span>${k}</span><b class="num ${v < 0 ? 'neg' : ''}">${money(v)}</b></div>`).join('')}</div>
+    <div class="card tbl-card"><div class="xls-scroll"><table class="xls x3">
+      <thead><tr><th class="dcol">날짜</th>${vcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">생활비</th><th class="gap"></th>${fcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">고정비</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot>${foot}
-      </tfoot></table></div>
-      <div class="small" style="padding:8px 4px 0">칸을 누르면 그날 그 항목의 기록을 보거나 추가할 수 있어요.</div></div></div>`;
+      <tfoot><tr><th class="dcol">합계</th>${vcols.map(c => `<td>${f2(tot(c))}</td>`).join('')}<td class="sum">${f2(s.expense)}</td><td class="gap"></td>${fcols.map(c => `<td>${f2(ftot(c))}</td>`).join('')}<td class="sum">${f2(s.fixed)}</td></tr></tfoot>
+    </table></div></div>
+    <details class="card more" ${S.statsOpen ? 'open' : ''}><summary>통계 더 보기</summary>
+      <div class="more2"><div><div class="mh">생활비 카테고리 (${isCur ? `지난달 1~${dEl}일과 비교` : '지난달과 비교'})</div>
+        <table class="plain st"><thead><tr><th></th><th>이번 달</th><th>횟수</th><th>1회 평균</th><th>지난달</th><th>차이</th></tr></thead><tbody>${statRows}</tbody></table></div>
+      <div><div class="mh">월별</div><table class="plain st"><thead><tr><th></th><th>수입</th><th>생활비</th><th>고정비</th><th>저축</th></tr></thead><tbody>${mRows}</tbody></table></div></div>
+    </details></div>`;
+  view.querySelector('details.more').ontoggle = e => S.statsOpen = e.target.open;
   view.querySelectorAll('[data-cell]').forEach(td => td.onclick = () => {
     const [d, kind, cat] = td.dataset.cell.split('|');
-    const items = S.tx.filter(t => t.date === d && t.kind === kind && (kind === 'income' || t.cat === cat));
-    if (!items.length) return openSheet(null, { date: d, kind, cat: kind === 'income' ? null : cat });
-    const label = `${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]}) · ${kind === 'income' ? '수입' : esc(cat)}`;
-    alertBox(`<h3>${label}</h3><div class="pop-list">${items.map(itemHTML).join('')}</div>
+    const items = S.tx.filter(t => t.date === d && t.kind === kind && t.cat === cat);
+    if (!items.length) return openSheet(null, { date: d, kind, cat });
+    if (items.length === 1) return openSheet(items[0]);
+    alertBox(`<h3>${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]}) · ${esc(cat)}</h3><div class="pop-list">${items.map(itemHTML).join('')}</div>
       <div class="small" style="margin-top:6px">합계 ${money(items.reduce((a, t) => a + t.amount, 0))} · 눌러서 수정</div>
-      <button class="outline btn" id="cellAdd" style="margin-top:10px">+ 이 칸에 추가</button>`);
+      <button class="outline btn" id="cellAdd" style="margin-top:10px">+ 추가</button>`);
     const box = $('#infoBox');
     box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { box.hidden = true; openSheet(S.tx.find(t => t.id === b.dataset.id)); });
-    $('#cellAdd').onclick = () => { box.hidden = true; openSheet(null, { date: d, kind, cat: kind === 'income' ? null : cat }); };
+    $('#cellAdd').onclick = () => { box.hidden = true; openSheet(null, { date: d, kind, cat }); };
   });
-  // 오늘 줄로 스크롤
-  const tr = view.querySelector('tr.today'); if (tr && !wide()) tr.scrollIntoView({ block: 'center' });
+  const tr = view.querySelector('tr.today'); if (tr) { const sc = view.querySelector('.xls-scroll'); sc.scrollTop = Math.max(0, tr.offsetTop - sc.clientHeight / 2); }
 }
 
 function renderList() {
@@ -876,6 +816,12 @@ function bindChrome() {
 let recurringRan = false;
 function onData(d) {
   S.settings = normalizeSettings(d.settings);
+  // 1회성: 기존 사용자 고정비에 Gym 추가
+  if (d.settings && !(d.settings.migrated || []).includes('gym')) {
+    const ns = { ...S.settings, migrated: [...(d.settings.migrated || []), 'gym'] };
+    if (!ns.fixedCats.includes('Gym')) ns.fixedCats = [...ns.fixedCats, 'Gym'];
+    S.settings = ns; store.saveSettings(ns);
+  }
   S.tx = d.tx; S.user = d.user; S.ready = true;
   const due = (S.settings.recurring || []).some(r => r.next && r.next <= todayStr());
   if (due && !recurringRan) { recurringRan = true; runRecurring().finally(() => recurringRan = false); }
