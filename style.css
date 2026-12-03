@@ -514,3 +514,27 @@ table.st th:first-child{text-align:left}
 table.st thead th{border-top:0;color:var(--sub);font-weight:500;font-size:12px}
 table.st tr.cur td,table.st tr.cur th{background:color-mix(in srgb,var(--accent) 10%,var(--card))}
 @media (min-width:960px){.more2{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}}
+
+/* ───── 대출 ───── */
+.loans table.st td,.loans table.st th{font-size:13.5px}
+.loans tr.dim th,.loans tr.dim td{color:var(--sub)}
+.loans tr.totr th,.loans tr.totr td{border-top:2px solid var(--ink);font-weight:700}
+.loans table.sched th,.loans table.sched td{text-align:left}
+.loans table.sched td:nth-child(4){text-align:right}
+.loans table.sched tr.done td{color:var(--sub)}
+.loans table.sched tr.late td{color:var(--warn)}
+.loans table.sched .chip{padding:5px 12px;font-size:12px}
+.loans tbody tr[data-goto]{cursor:pointer}
+.loans tbody tr[data-goto]:hover td,.loans tbody tr[data-goto]:hover th{background:var(--chip)}
+.loan-empty{text-align:center;padding:28px}
+.loan-empty h3{margin-bottom:6px}
+@media (max-width:959px){.loans table.st td,.loans table.st th{font-size:12px;padding:6px 3px}.loans .small{display:block}}
+
+.loans .card{overflow-x:auto}
+@media (max-width:959px){
+  .loans .nx{display:none}
+  .loan-big .bv{font-size:24px}
+  .loan-big .bcard{padding:12px 14px}
+  .loans table.sched td:nth-child(2){display:none} .loans table.sched th:nth-child(2){display:none}
+}
+.loans .rng{display:block;font-size:11px;color:var(--sub)}

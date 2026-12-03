@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v20';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -135,7 +135,7 @@ function upcomingFixed(month) {
 }
 
 /* ───────────── calculations ───────────── */
-function monthTx(month) { return S.tx.filter(t => ym(t.date) === month); }
+function monthTx(month) { return S.tx.filter(t => ym(t.date) === month && t.kind !== 'loan'); }
 function sums(list) {
   const o = { expense: 0, fixed: 0, income: 0, byCat: {} };
   for (const t of list) { o[t.kind] += t.amount; if (t.kind !== 'income') o.byCat[t.cat] = (o.byCat[t.cat] || 0) + t.amount; }
@@ -143,7 +143,7 @@ function sums(list) {
 }
 function balanceThrough(dateStr) {
   const s = S.settings; let b = +s.startBalance || 0;
-  for (const t of S.tx) if (t.date >= s.startDate && t.date <= dateStr) b += t.kind === 'income' ? t.amount : -t.amount;
+  for (const t of S.tx) if (t.kind !== 'loan' && t.date >= s.startDate && t.date <= dateStr) b += t.kind === 'income' ? t.amount : -t.amount;
   return r2(b);
 }
 function openingOf(month) { const prevEnd = addMonths(month, 0) + '-00'; return balanceThrough(prevEnd); }
@@ -158,7 +158,7 @@ function render() {
   document.body.classList.toggle('wide', wide());
   document.body.classList.toggle('locked', !S.ready);
   if (!S.ready) return;
-  ({ home: renderHome, sheet: renderSheet, list: renderList, income: renderIncome, settings: renderSettings })[S.tab]();
+  ({ home: renderHome, sheet: renderSheet, list: renderList, income: renderIncome, loans: renderLoans, settings: renderSettings })[S.tab]();
 }
 
 const mq = window.matchMedia('(min-width: 960px)');
@@ -491,6 +491,157 @@ function payDate(j, dir = 1, from = todayStr()) {
 const dday = d => { const n = Math.round((parseD(d) - parseD(todayStr())) / 864e5); return n === 0 ? '오늘' : n > 0 ? `D-${n}` : `${-n}일 전`; };
 const lastSlip = jobId => S.tx.filter(t => t.pay && jobOf(t) === jobId).sort((a, b) => b.date.localeCompare(a.date))[0];
 const payDraft = { date: todayStr(), ord: '', sat: '', sun: '', ot: '', jobId: null };
+/* ───── 한국 대출 상환 (원화) ───── */
+const won = v => '₩' + Math.round(v).toLocaleString('ko-KR');
+/* 한국 은행 휴무일 (한국천문연구원 월력 기준 공휴일·대체공휴일 + 임시공휴일 2026-06-03 + 노동절 은행 휴무) */
+const KR_HOLIDAYS = new Set(['2026-01-01', '2026-02-16', '2026-02-17', '2026-02-18', '2026-03-01', '2026-03-02', '2026-05-01', '2026-05-05', '2026-05-24', '2026-05-25',
+  '2026-06-03', '2026-06-06', '2026-08-15', '2026-08-17', '2026-09-24', '2026-09-25', '2026-09-26', '2026-10-03', '2026-10-05', '2026-10-09', '2026-12-25',
+  '2027-01-01', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-01', '2027-05-03', '2027-05-05', '2027-05-13', '2027-06-06',
+  '2027-07-17', '2027-07-19', '2027-08-15', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-03', '2027-10-04', '2027-10-09', '2027-10-11',
+  '2027-12-25', '2027-12-27']);
+const HOLIDAY_YEARS_KNOWN = 2027;
+/** 주말·공휴일이면 다음 영업일로 */
+function bizDay(d) { let x = parseD(d); for (let i = 0; i < 10; i++) { const s = dstr(x), w = x.getDay(); if (w !== 0 && w !== 6 && !KR_HOLIDAYS.has(s)) return s; x.setDate(x.getDate() + 1); } return dstr(x); }
+/** 최근 납부 기록으로 예상 금액 범위 (이자에 따라 달라짐) */
+function loanEst(l, beforeMonth) {
+  const hist = S.tx.filter(t => t.kind === 'loan' && t.loanId === l.id && ym(t.date) < beforeMonth).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3).map(t => t.amount);
+  if (!hist.length) return { est: l.variable ? 0 : (l.amount || 0), min: l.amount || 0, max: l.amount || 0, n: 0 };
+  return { est: Math.max(...hist), min: Math.min(...hist), max: Math.max(...hist), n: hist.length };
+}
+const LOAN_ACCTS_DEFAULT = [{ name: '신한', transfer: true }, { name: '우리', transfer: true, note: '우리카드 대금 포함' }, { name: '카뱅', transfer: false, note: '누적 관리' }];
+function loanPays(month) { return S.tx.filter(t => t.kind === 'loan' && ym(t.date) === month); }
+/** 그 달의 대출별 상태: 기록이 있으면 실제, 없으면 예정 */
+function loanPlan(month) {
+  const loans = (S.settings.loans || []).filter(l => l.active !== false), pays = loanPays(month), dim = daysInMonth(month);
+  const rows = loans.map(l => {
+    const ps = pays.filter(p => p.loanId === l.id), paid = ps.reduce((a, p) => a + p.amount, 0);
+    const e = loanEst(l, month);
+    return { l, ps, paid, done: ps.length > 0, due: bizDay(month + '-' + pad(Math.min(l.day || 1, dim))), plan: l.variable ? 0 : e.est, range: e };
+  });
+  // 항목에 없는 기록(삭제된 항목 등)도 표시
+  const known = new Set(loans.map(l => l.id));
+  pays.filter(p => !known.has(p.loanId)).forEach(p => rows.push({ l: { id: p.loanId, name: p.cat, account: p.account, day: +p.date.slice(8) }, ps: [p], paid: p.amount, done: true, due: p.date, plan: 0 }));
+  return rows.sort((a, b) => (a.done ? a.ps[0].date : a.due).localeCompare(b.done ? b.ps[0].date : b.due) || a.l.name.localeCompare(b.l.name));
+}
+function acctTotals(rows, acct) {
+  const r = rows.filter(x => x.l.account === acct);
+  const paid = r.reduce((a, x) => a + x.paid, 0), left = r.filter(x => !x.done).reduce((a, x) => a + x.plan, 0);
+  return { paid, left, total: paid + left, varPending: r.some(x => !x.done && x.l.variable) };
+}
+function renderLoans() {
+  const m = S.month, set = S.settings, accts = set.loanAccounts || LOAN_ACCTS_DEFAULT, today = todayStr(), curM = ym(today);
+  if (!(set.loans || []).length) {
+    view.innerHTML = `<div class="card loan-empty"><h3>한국 대출 상환</h3><p class="p">대출 항목이 아직 없어요. 바탕화면 data 폴더의 <b>hojun_loans.json</b>(엑셀 etc 시트 변환본)을 불러오거나, 아래에서 직접 추가하세요.</p>
+      <div class="btns"><button class="primary" id="loanImp">엑셀 대출 기록 불러오기</button><button class="outline" id="loanAdd0">직접 추가</button></div>
+      <input type="file" id="loanFile" accept=".json" hidden></div>`;
+    bindLoanImport(); $('#loanAdd0').onclick = () => editLoan(); return;
+  }
+  const rows = loanPlan(m), nm = addMonths(m, 1), nrows = loanPlan(nm);
+  const tAcc = accts.filter(a => a.transfer), oAcc = accts.filter(a => !a.transfer);
+  const T = a => acctTotals(rows, a.name), N = a => acctTotals(nrows, a.name);
+  const sumLeft = tAcc.reduce((s, a) => s + T(a).left, 0), sumTot = tAcc.reduce((s, a) => s + T(a).total, 0), sumNext = tAcc.reduce((s, a) => s + N(a).total, 0);
+  // 카뱅처럼 누적 관리하는 계좌
+  const cumOf = (a, month) => { if (a.cumBase == null || month < a.cumBaseMonth) return null; let v = a.cumBase; for (let x = addMonths(a.cumBaseMonth, 1); x <= month; x = addMonths(x, 1)) v += acctTotals(loanPlan(x), a.name)[x < curM ? 'paid' : 'total']; return v; };
+  const head = `<div class="big3 loan-big">
+    <div class="bcard hl"><div class="bl">${m >= curM ? `${+m.slice(5)}월 남은 상환 = 이체해 둘 돈 (넉넉히)` : `${+m.slice(5)}월 상환 합계`}</div><div class="bv num">${won(m >= curM ? sumLeft : sumTot)}</div>
+      <div class="bs">${tAcc.map(a => `${a.name} <b>${won(m >= curM ? T(a).left : T(a).total)}</b>`).join(' · ')}</div></div>
+    <div class="bcard"><div class="bl">${+m.slice(5)}월 전체 상환</div><div class="bv num">${won(sumTot)}</div>
+      <div class="bs">이미 나감 <b>${won(sumTot - sumLeft)}</b>${m >= curM ? ` · 남음 <b>${won(sumLeft)}</b>` : ''}</div></div>
+    <div class="bcard"><div class="bl">다음 달(${+nm.slice(5)}월) 예상</div><div class="bv num">${won(sumNext)}</div>
+      <div class="bs">${tAcc.map(a => `${a.name} <b>${won(N(a).total)}</b>`).join(' · ')}</div></div></div>`;
+  const acctTable = `<div class="card"><div class="wh"><b>계좌별</b><span class="small">이체 대상: ${tAcc.map(a => a.name).join(', ')}</span></div>
+    <table class="plain st"><thead><tr><th></th><th>이번 달 전체</th><th>이미 나감</th><th>남음 (이체 필요)</th><th class="nx">다음 달 예상</th></tr></thead><tbody>
+    ${accts.map(a => { const t = T(a), n = N(a), c = cumOf(a, m);
+      return `<tr class="${a.transfer ? '' : 'dim'}"><th>${esc(a.name)}${a.note ? `<span class="small"> · ${esc(a.note)}</span>` : ''}${c != null ? `<span class="small"> · ${esc(a.cumLabel || "누적")} ${won(c)}</span>` : ''}</th>
+        <td>${won(t.total)}${t.varPending ? ' <span class="tag">+변동</span>' : ''}</td><td>${won(t.paid)}</td><td><b>${a.transfer ? won(t.left) : '—'}</b></td><td class="nx">${won(n.total)}</td></tr>`; }).join('')}
+    <tr class="totr"><th>이체 대상 합계</th><td>${won(sumTot)}</td><td>${won(sumTot - sumLeft)}</td><td><b>${won(sumLeft)}</b></td><td class="nx">${won(sumNext)}</td></tr></tbody></table></div>`;
+  const sched = `<div class="card"><div class="wh"><b>${+m.slice(5)}월 상환 일정</b><span class="small">날짜: 주말·공휴일이면 다음 영업일 · 금액: 최근 3개월 중 가장 큰 금액(이자 변동 대비)</span></div>
+    <table class="plain st sched"><thead><tr><th>날짜</th><th>계좌</th><th>항목</th><th>금액</th><th></th></tr></thead><tbody>
+    ${rows.map(x => { const d = x.done ? x.ps[0].date : x.due, late = !x.done && d < today;
+      return `<tr class="${x.done ? 'done' : late ? 'late' : ''}"><td>${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]})</td><td>${esc(x.l.account)}</td><td>${esc(x.l.name)}</td>
+        <td>${x.done ? won(x.paid) : x.l.variable ? '<span class="small">변동</span>' : `${won(x.plan)}${x.range && x.range.n > 1 && x.range.min !== x.range.max ? `<span class="small rng">최근 ${won(x.range.min)}~${won(x.range.max)}</span>` : ''}`}</td>
+        <td>${x.done ? x.ps.map(p => `<button class="link" data-lp="${esc(p.id)}">✓ 납부</button>`).join(' ') : `<button class="chip ${late ? 'on' : ''}" data-pay="${esc(x.l.id)}">${x.l.variable ? '금액 입력' : '확인'}</button>`}</td></tr>`; }).join('')}
+    </tbody></table></div>`;
+  // 월별 기록 (엑셀 etc 시트처럼)
+  const first = S.tx.filter(t => t.kind === 'loan').reduce((a, t) => t.date < a ? t.date : a, m + '-01').slice(0, 7);
+  const months = []; for (let x = first; x <= (m > curM ? m : curM); x = addMonths(x, 1)) months.push(x);
+  const hist = `<div class="card"><div class="wh"><b>월별 상환 기록</b><span class="small">실제 납부 기준</span></div>
+    <table class="plain st"><thead><tr><th></th>${accts.map(a => `<th>${esc(a.name)}</th>`).join('')}<th>이체 대상 합계</th></tr></thead><tbody>
+    ${months.map(x => { const r = loanPlan(x); return `<tr class="${x === m ? 'cur' : ''}" data-goto="${x}"><th>${x.slice(2, 4)}.${x.slice(5)}</th>${accts.map(a => { const c = cumOf(a, x); return `<td>${won(acctTotals(r, a.name).paid)}${c != null ? `<span class="small"><br>${esc(a.cumLabel || "누적")} ${won(c)}</span>` : ''}</td>`; }).join('')}<td><b>${won(tAcc.reduce((s, a) => s + acctTotals(r, a.name).paid, 0))}</b></td></tr>`; }).join('')}
+    </tbody></table></div>`;
+  const manage = `<details class="card more"><summary>대출 항목 관리 (${(set.loans || []).length}건)</summary>
+    <table class="plain st"><thead><tr><th>항목</th><th>계좌</th><th>납부일</th><th>금액</th><th></th></tr></thead><tbody>
+    ${(set.loans || []).map(l => `<tr class="${l.active === false ? 'dim' : ''}"><th>${esc(l.name)}</th><td>${esc(l.account)}</td><td>매월 ${l.day}일<span class="small"> (휴일이면 다음 영업일)</span></td><td>${l.variable ? '변동' : (() => { const e = loanEst(l, '9999-12'); return e.n > 1 && e.min !== e.max ? `${won(e.min)}~${won(e.max)}` : won(e.est); })()}</td><td><button class="link" data-el="${esc(l.id)}">수정</button></td></tr>`).join('')}
+    </tbody></table>
+    <div class="btns" style="margin-top:10px"><button class="outline" id="loanAdd">+ 대출 항목 추가</button><button class="outline" id="loanImp">엑셀 기록 다시 불러오기</button></div>
+    <input type="file" id="loanFile" accept=".json" hidden>
+    <p class="p" style="margin:8px 0 0">금액은 매달 조금씩 달라질 수 있어요. 예정 금액은 마지막 납부 금액이고, 실제 납부를 기록하면 자동으로 그 금액으로 바뀌어요.</p></details>`;
+  const hw = +m.slice(0, 4) > HOLIDAY_YEARS_KNOWN ? `<div class="card small" style="color:var(--warn)">${m.slice(0, 4)}년 한국 공휴일 정보가 아직 앱에 없어서 주말만 반영했어요. 업데이트가 필요해요.</div>` : '';
+  view.innerHTML = `<div class="home3 loans">${hw}${head}${acctTable}${sched}${hist}${manage}</div>`;
+  view.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => { S.month = b.dataset.goto; render(); });
+  view.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => payLoan(b.dataset.pay, m));
+  view.querySelectorAll('[data-lp]').forEach(b => b.onclick = () => editLoanPay(S.tx.find(t => t.id === b.dataset.lp)));
+  view.querySelectorAll('[data-el]').forEach(b => b.onclick = () => editLoan(set.loans.find(l => l.id === b.dataset.el)));
+  $('#loanAdd') && ($('#loanAdd').onclick = () => editLoan());
+  bindLoanImport();
+}
+function bindLoanImport() {
+  $('#loanImp') && ($('#loanImp').onclick = () => $('#loanFile').click());
+  $('#loanFile') && ($('#loanFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (d.type !== 'loans' || !Array.isArray(d.loans)) throw new Error('대출 기록 파일이 아니에요');
+      if (!confirm(`대출 항목 ${d.loans.length}건, 납부 기록 ${d.payments.length}건을 불러올까요?\n(다른 가계부 데이터와 설정은 그대로예요. 같은 기록은 덮어써요)`)) return;
+      await store.saveMany(d.payments.map(p => ({ ...p, amount: +p.amount })));
+      await store.saveSettings({ ...S.settings, loans: d.loans, loanAccounts: d.accounts || S.settings.loanAccounts || LOAN_ACCTS_DEFAULT });
+      toast(`대출 ${d.loans.length}건 · 기록 ${d.payments.length}건 불러옴`);
+    } catch (err) { toast('불러오기 실패: ' + err.message, 4000); }
+    e.target.value = '';
+  });
+}
+async function payLoan(loanId, month) {
+  const l = S.settings.loans.find(x => x.id === loanId); if (!l) return;
+  const due = bizDay(month + '-' + pad(Math.min(l.day, daysInMonth(month))));
+  const date = ym(todayStr()) === month && due > todayStr() ? todayStr() : due;
+  const a = prompt(`${l.name} · ${month.slice(5)}월 실제로 빠져나간 금액 (원)\n(이자에 따라 달라지니 은행 앱 금액으로 고쳐 주세요)`, l.variable ? '' : String(loanEst(l, month).est)); if (a === null) return;
+  const amt = evalAmt(a); if (!amt) return toast('금액을 확인해 주세요');
+  const dd = prompt('실제로 빠져나간 날짜 (YYYY-MM-DD)', date); if (dd === null) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || ym(dd) !== month) return toast(`${+month.slice(5)}월 날짜로 넣어 주세요 (예: ${date})`);
+  const t = { id: `loan-${l.id}-${month}`, date: dd, kind: 'loan', loanId: l.id, account: l.account, cat: l.name, amount: amt, memo: '', ts: Date.now() };
+  await store.saveTx(t);
+  undoable(`${l.name} ${won(amt)} 납부 기록`, () => store.deleteTx(t.id));
+}
+async function editLoanPay(p) {
+  if (!p) return;
+  const a = prompt(`${p.cat} · 납부 금액 (원)\n비우고 확인하면 기록 삭제`, String(p.amount)); if (a === null) return;
+  if (a.trim() === '') { await store.deleteTx(p.id); return undoable('납부 기록 삭제됨', () => store.saveTx(p)); }
+  const amt = evalAmt(a); if (!amt) return toast('금액을 확인해 주세요');
+  const d = prompt('빠져나간 날짜 (YYYY-MM-DD)', p.date); if (d === null) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || ym(d) !== ym(p.date)) return toast('같은 달 날짜로 넣어 주세요 (예: 2026-12-08)');
+  await store.saveTx({ ...p, amount: amt, date: d }); toast('수정됨');
+}
+async function editLoan(l) {
+  const isNew = !l; l = l || { id: 'L' + uid(), name: '', account: '신한', day: 10, amount: 0, active: true };
+  const accts = (S.settings.loanAccounts || LOAN_ACCTS_DEFAULT).map(a => a.name);
+  alertBox(`<h3>${isNew ? '대출 항목 추가' : '대출 항목 수정'}</h3><div class="form-grid" style="margin-top:8px">
+    <label style="grid-column:1/-1">이름<input id="lnName" value="${esc(l.name)}" placeholder="예: 신한 학자금"></label>
+    <label>계좌<select id="lnAcct">${accts.map(a => `<option ${a === l.account ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
+    <label>매월 납부일<input id="lnDay" inputmode="numeric" value="${l.day}"></label>
+    <label>금액 (원)<input id="lnAmt" inputmode="numeric" value="${l.variable ? '' : l.amount}" placeholder="변동이면 비움"></label>
+    <label>상태<select id="lnAct"><option value="1" ${l.active !== false ? 'selected' : ''}>상환 중</option><option value="0" ${l.active === false ? 'selected' : ''}>완납 · 숨김</option></select></label></div>
+    <div class="btns" style="margin-top:12px">${isNew ? '' : '<button class="ghost danger" id="lnDel">삭제</button>'}<button class="primary" id="lnSave">저장</button></div>`);
+  const box = $('#infoBox'); box.querySelector('.sheet-actions')?.remove();
+  $('#lnSave').onclick = async () => {
+    const name = $('#lnName').value.trim(); if (!name) return toast('이름을 넣어 주세요');
+    const amt = evalAmt($('#lnAmt').value || '0') || 0, day = Math.min(31, Math.max(1, parseInt($('#lnDay').value) || 1));
+    const nl = { ...l, name, account: $('#lnAcct').value, day, amount: amt, variable: !amt, active: $('#lnAct').value === '1' };
+    const loans = isNew ? [...(S.settings.loans || []), nl] : S.settings.loans.map(x => x.id === l.id ? nl : x);
+    box.hidden = true; await store.saveSettings({ ...S.settings, loans, loanAccounts: S.settings.loanAccounts || LOAN_ACCTS_DEFAULT }); toast('저장됨');
+  };
+  $('#lnDel') && ($('#lnDel').onclick = async () => { if (!confirm('이 대출 항목을 삭제할까요? (납부 기록은 남아요)')) return; box.hidden = true; await store.saveSettings({ ...S.settings, loans: S.settings.loans.filter(x => x.id !== l.id) }); });
+}
+
 function renderIncome() {
   const jobs = getJobs();
   if (!jobs.find(j => j.id === payDraft.jobId)) payDraft.jobId = jobs[0].id;
