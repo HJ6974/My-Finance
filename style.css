@@ -538,3 +538,43 @@ table.st tr.cur td,table.st tr.cur th{background:color-mix(in srgb,var(--accent)
   .loans table.sched td:nth-child(2){display:none} .loans table.sched th:nth-child(2){display:none}
 }
 .loans .rng{display:block;font-size:11px;color:var(--sub)}
+
+/* 대출 v2 */
+.sgroups{display:flex;flex-direction:column}
+.sg{border-top:1px solid var(--line)}
+.sg:first-child{border-top:0}
+.sg summary{list-style:none;display:grid;grid-template-columns:70px 1fr auto 96px;gap:10px;align-items:center;padding:10px 2px;cursor:pointer}
+.sg summary::-webkit-details-marker{display:none}
+.sg .sd{font-weight:700;font-size:15px} .sg .sd span{font-weight:400;color:var(--sub);font-size:12px}
+.sg .sn{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sg .sa{font-weight:700;text-align:right;font-size:15px}
+.sg .sok{color:var(--good);font-size:13px;font-weight:700;text-align:center}
+.sg .chip{justify-self:center;padding:6px 14px;font-size:13px}
+.sg.done summary{color:var(--sub)} .sg.done .sa{color:var(--sub)}
+.sg.late .sd,.sg.late .sa{color:var(--warn)}
+.sitems{padding:0 2px 10px 80px;display:flex;flex-direction:column;gap:2px}
+.si{display:grid;grid-template-columns:110px 1fr auto;gap:10px;font-size:13px;padding:4px 0;align-items:center}
+.si .num{text-align:right} .si.done{color:var(--sub)}
+.cardbox .cb-row{display:grid;grid-template-columns:auto 1fr 180px auto;gap:10px;align-items:center}
+.cardbox .cb-in{text-align:right;font-weight:700}
+.mt3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.mt3>div{display:flex;flex-direction:column;gap:2px;background:var(--bg);border-radius:10px;padding:10px 12px}
+.mt3 span{font-size:12px;color:var(--sub)} .mt3 b{font-size:18px}
+@media (max-width:959px){
+  .sg summary{grid-template-columns:52px 1fr auto;gap:8px}
+  .sg summary .chip,.sg summary .sok{grid-column:1/-1;justify-self:end;margin-top:-4px}
+  .sitems{padding-left:8px} .si{grid-template-columns:80px 1fr;}
+  .si button{grid-column:1/-1;justify-self:end}
+  .cardbox .cb-row{grid-template-columns:1fr auto}
+  .cardbox .cb-row .small{grid-column:1/-1;order:-1}
+  .mt3{grid-template-columns:1fr} .mt3 b{font-size:16px}
+}
+
+@media (max-width:959px){
+  .cardbox .cb-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .cardbox .cb-row>b:first-child{width:100%}
+  .cardbox .cb-row .small{width:100%;order:0}
+  .cardbox .cb-in{flex:1;min-width:0}
+  .cardbox .cb-row .primary{padding:10px 16px}
+  .loans .wh .small{display:none}
+}
