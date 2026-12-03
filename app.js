@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -509,16 +509,19 @@ function loanEst(l, beforeMonth) {
   return { est: Math.max(...hist), min: Math.min(...hist), max: Math.max(...hist), n: hist.length };
 }
 const LOAN_ACCTS_DEFAULT = [{ name: '신한', transfer: true }, { name: '우리', transfer: true, note: '우리카드 대금 포함' }, { name: '카뱅', transfer: false, note: '누적 관리' }];
+/** 이번 달 예정 날짜·금액을 직접 바꾼 값 */
+function loanOverride(month, id) { const v = (S.settings.loanPlanned || {})[month + '|' + id]; if (v == null || v === 0) return null; return typeof v === 'number' ? { amount: v } : v; }
 function loanPays(month) { return S.tx.filter(t => t.kind === 'loan' && ym(t.date) === month); }
 /** 그 달의 대출별 상태: 기록이 있으면 실제, 없으면 예정 */
 function loanPlan(month) {
   const loans = (S.settings.loans || []).filter(l => l.active !== false), pays = loanPays(month), dim = daysInMonth(month);
   const rows = loans.map(l => {
     const ps = pays.filter(p => p.loanId === l.id), paid = ps.reduce((a, p) => a + p.amount, 0);
-    const e = loanEst(l, month);
-    const vp = (S.settings.loanPlanned || {})[month + '|' + l.id] || 0;
-    return { l, ps, paid, done: ps.length > 0, due: bizDay(month + '-' + pad(Math.min(l.day || 1, dim))), plan: l.variable ? vp : e.est, range: e };
-  });
+    const e = loanEst(l, month), ov = loanOverride(month, l.id);
+    if (l.variable && !ps.length && !ov) return null; // 카드 대금: 입력한 달에만
+    return { l, ps, paid, done: ps.length > 0, ov, due: ov?.date || bizDay(month + '-' + pad(Math.min(l.day || 1, dim))),
+      plan: ov?.amount ?? (l.variable ? 0 : e.est), range: e };
+  }).filter(Boolean);
   // 항목에 없는 기록(삭제된 항목 등)도 표시
   const known = new Set(loans.map(l => l.id));
   pays.filter(p => !known.has(p.loanId)).forEach(p => rows.push({ l: { id: p.loanId, name: p.cat, account: p.account, day: +p.date.slice(8) }, ps: [p], paid: p.amount, done: true, due: p.date, plan: 0 }));
@@ -527,7 +530,7 @@ function loanPlan(month) {
 function acctTotals(rows, acct) {
   const r = rows.filter(x => x.l.account === acct);
   const paid = r.reduce((a, x) => a + x.paid, 0), left = r.filter(x => !x.done).reduce((a, x) => a + x.plan, 0);
-  return { paid, left, total: paid + left, varPending: r.some(x => !x.done && x.l.variable && !x.plan) };
+  return { paid, left, total: paid + left, varPending: false };
 }
 function renderLoans() {
   const m = S.month, set = S.settings, accts = set.loanAccounts || LOAN_ACCTS_DEFAULT, today = todayStr(), curM = ym(today);
@@ -541,50 +544,37 @@ function renderLoans() {
   const tAcc = accts.filter(a => a.transfer), oAcc = accts.filter(a => !a.transfer);
   const T = a => acctTotals(rows, a.name), N = a => acctTotals(nrows, a.name);
   const sumLeft = tAcc.reduce((s, a) => s + T(a).left, 0), sumTot = tAcc.reduce((s, a) => s + T(a).total, 0), sumNext = tAcc.reduce((s, a) => s + N(a).total, 0);
-  const head = `<div class="big3 loan-big">
-    <div class="bcard hl"><div class="bl">${m >= curM ? `${+m.slice(5)}월 남은 상환 = 이체해 둘 돈 (넉넉히)` : `${+m.slice(5)}월 상환 합계`}</div><div class="bv num">${won(m >= curM ? sumLeft : sumTot)}</div>
-      <div class="bs">${tAcc.map(a => `${a.name} <b>${won(m >= curM ? T(a).left : T(a).total)}</b>`).join(' · ')}</div></div>
-    <div class="bcard"><div class="bl">${+m.slice(5)}월 전체 상환</div><div class="bv num">${won(sumTot)}</div>
-      <div class="bs">이미 나감 <b>${won(sumTot - sumLeft)}</b>${m >= curM ? ` · 남음 <b>${won(sumLeft)}</b>` : ''}</div></div>
-    <div class="bcard"><div class="bl">다음 달(${+nm.slice(5)}월) 예상</div><div class="bv num">${won(sumNext)}</div>
-      <div class="bs">${tAcc.map(a => `${a.name} <b>${won(N(a).total)}</b>`).join(' · ')}</div></div></div>`;
-  // 우리카드처럼 매달 금액이 다른 항목: 청구액 직접 입력
-  const vloans = rows.filter(x => x.l.variable);
-  const cardBox = vloans.length && m >= curM ? `<div class="card cardbox">${vloans.map(x => `<div class="cb-row"><b>${esc(x.l.name)}</b><span class="small">${+m.slice(5)}월 청구액 · ${x.done ? '납부 완료' : `${+x.due.slice(5, 7)}/${+x.due.slice(8)} 출금 예정 · ${esc(x.l.account)} 계좌`}</span>
-      ${x.done ? `<b class="num">${won(x.paid)}</b>` : `<input inputmode="numeric" class="cb-in" data-vp="${esc(x.l.id)}" value="${x.plan || ''}" placeholder="청구액 입력 (원)"><button class="primary" data-vps="${esc(x.l.id)}">저장</button>`}</div>`).join('')}</div>` : '';
+  const isPast = m < curM, big = isPast ? sumTot : sumLeft;
+  const head = `<div class="card lhead"><div class="lh-l"><div class="bl">${isPast ? `${+m.slice(5)}월 상환 합계` : `${+m.slice(5)}월 이체해 둘 돈`}</div><div class="lbig num">${won(big)}</div>
+      <div class="lacc">${tAcc.map(a => `<span>${esc(a.name)} <b class="num">${won(isPast ? T(a).total : T(a).left)}</b></span>`).join('')}</div></div>
+    <div class="lh-r"><div><span>이미 나감</span><b class="num">${won(sumTot - sumLeft)}</b></div><div><span>${+nm.slice(5)}월 예상</span><b class="num">${won(sumNext)}</b></div></div></div>`;
   // 마통 (잔액·한도)
   const mt = accts.find(a => a.balance != null);
-  const mtRow = mt ? (() => { const r = rows.filter(x => x.l.account === mt.name && !x.done), nextInt = r.reduce((s, x) => s + x.plan, 0), left = (mt.limit || 0) - mt.balance;
-    return `<div class="card mtbox"><div class="wh"><b>${esc(mt.name)} 마이너스통장</b><button class="link" id="mtEdit">잔액 수정</button></div>
-      <div class="mt3"><div><span>사용 중</span><b class="num">${won(mt.balance)}</b><span class="small">${mt.balanceDate ? `${+mt.balanceDate.slice(5, 7)}/${+mt.balanceDate.slice(8)} 은행 앱 기준` : ''}</span></div>
-      ${mt.limit ? `<div><span>남은 한도</span><b class="num ${left < 100000 ? 'neg' : ''}">${won(left)}</b><span class="small">한도 ${won(mt.limit)}</span></div>` : ''}
-      ${nextInt ? `<div><span>이번 달 이자 빠지면</span><b class="num ${left - nextInt < 50000 ? 'neg' : ''}">${mt.limit ? won(left - nextInt) : won(mt.balance + nextInt)}</b><span class="small">${mt.limit ? '남은 한도' : '사용액'} · 이자 약 ${won(nextInt)}</span></div>` : ''}</div>
-      <p class="p" style="margin:6px 0 0">이자는 잔액에 더해져서 따로 이체할 필요는 없어요. 다른 입출금이 있으면 은행 앱 잔액으로 '잔액 수정'을 해 주세요.</p></div>`; })() : '';
+  const mtRow = mt ? (() => { const nextInt = rows.filter(x => x.l.account === mt.name && !x.done).reduce((s, x) => s + x.plan, 0), left = (mt.limit || 0) - mt.balance;
+    return `<button class="card mtline" id="mtEdit"><span><b>${esc(mt.name)} 마통</b> <span class="small">이자는 잔액에 더해짐 · 이체 불필요</span></span>
+      <span class="num">사용 ${won(mt.balance)}${mt.limit ? ` · 남은 한도 <b class="${left - nextInt < 50000 ? 'neg' : ''}">${won(left)}</b>` : ''}</span><span class="small">${mt.balanceDate ? `${+mt.balanceDate.slice(5, 7)}/${+mt.balanceDate.slice(8)} 기준 · ` : ''}수정</span></button>`; })() : '';
   // 날짜별로 묶은 일정
   const groups = {}; rows.forEach(x => { const d = x.done ? x.ps[0].date : x.due; (groups[d] ||= []).push(x); });
-  const sched = `<div class="card"><div class="wh"><b>${+m.slice(5)}월 상환 일정</b><span class="small">주말·공휴일은 다음 영업일 · 금액은 최근 3개월 중 최고액</span></div>
+  const sched = `<div class="card"><div class="wh"><b>${+m.slice(5)}월 일정</b><span class="small">휴일이면 다음 영업일 · 예정액은 최근 3개월 최고액</span></div>
     <div class="sgroups">${Object.keys(groups).sort().map(d => { const xs = groups[d], all = xs.every(x => x.done), some = xs.some(x => x.done), late = !all && d < today;
       const tot = xs.reduce((s, x) => s + (x.done ? x.paid : x.plan), 0), accs = [...new Set(xs.map(x => x.l.account))].join('·');
       return `<details class="sg ${all ? 'done' : late ? 'late' : ''}"><summary><span class="sd">${+d.slice(5, 7)}/${+d.slice(8)} <span>${WD[parseD(d).getDay()]}</span></span>
         <span class="sn"><b>${accs}</b> ${xs.length}건<span class="small"> ${xs.map(x => esc(x.l.name.replace(x.l.account + ' ', ''))).join(' ')}</span></span>
-        <span class="sa num">${won(tot)}${xs.some(x => !x.done && x.l.variable && !x.plan) ? '<span class="small"> +카드</span>' : ''}</span>
-        ${all ? '<span class="sok">✓ 완료</span>' : `<button class="chip ${late ? 'on' : ''}" data-payg="${d}">${some ? '나머지 확인' : '확인'}</button>`}</summary>
-        <div class="sitems">${xs.map(x => `<div class="si ${x.done ? 'done' : ''}"><span>${esc(x.l.name)}</span><span class="num">${x.done ? won(x.paid) : x.l.variable ? (x.plan ? won(x.plan) : '청구액 미입력') : won(x.plan)}${!x.done && x.range && x.range.n > 1 && x.range.min !== x.range.max ? `<span class="small"> (최근 ${won(x.range.min)}~${won(x.range.max)})</span>` : ''}</span>
-          ${x.done ? x.ps.map(p => `<button class="link" data-lp="${esc(p.id)}">✓ ${+p.date.slice(5, 7)}/${+p.date.slice(8)} 수정</button>`).join(' ') : `<button class="link" data-pay="${esc(x.l.id)}">이것만 확인</button>`}</div>`).join('')}</div></details>`; }).join('')}</div></div>`;
+        <span class="sa num">${won(tot)}</span>
+        ${all ? '<span class="sok">✓ 완료</span>' : `<button class="chip ${late ? 'on' : ''}" data-payg="${d}">확인</button>`}</summary>
+        <div class="sitems">${xs.map(x => `<button class="si ${x.done ? 'done' : ''}" data-li="${esc(x.l.id)}"><span>${esc(x.l.name)}</span>
+          <span class="num">${won(x.done ? x.paid : x.plan)}${!x.done && !x.ov && x.range && x.range.n > 1 && x.range.min !== x.range.max ? `<span class="small"> (최근 ${won(x.range.min)}~${won(x.range.max)})</span>` : ''}</span>
+          <span class="st2">${x.done ? '✓ 빠져나감' : x.ov ? '예정 (수정함)' : '예정'} · 수정</span></button>`).join('')}</div></details>`; }).join('')}</div>
+    ${(set.loans || []).some(l => l.variable && l.active !== false && !rows.some(x => x.l.id === l.id)) ? `<button class="link" id="addVar" style="margin-top:8px">+ 이번 달 카드 대금 추가</button>` : ''}
+    <p class="small" style="margin-top:6px">날짜를 누르면 항목이 펼쳐지고, 항목을 누르면 날짜·금액을 고칠 수 있어요.</p></div>`;
   // 월별 기록
   const first = S.tx.filter(t => t.kind === 'loan').reduce((a, t) => t.date < a ? t.date : a, m + '-01').slice(0, 7);
   const months = []; for (let x = first; x <= (m > curM ? m : curM); x = addMonths(x, 1)) months.push(x);
-  const hist = `<div class="card"><div class="wh"><b>월별 상환 기록</b><span class="small">실제 납부 기준</span></div>
+  const hist = `<details class="card more"><summary>월별 기록</summary>
     <table class="plain st"><thead><tr><th></th>${accts.map(a => `<th>${esc(a.name)}</th>`).join('')}<th>이체 대상 합계</th></tr></thead><tbody>
     ${months.map(x => { const r = loanPlan(x); return `<tr class="${x === m ? 'cur' : ''}" data-goto="${x}"><th>${x.slice(2, 4)}.${x.slice(5)}</th>${accts.map(a => `<td>${won(acctTotals(r, a.name).paid)}</td>`).join('')}<td><b>${won(tAcc.reduce((s, a) => s + acctTotals(r, a.name).paid, 0))}</b></td></tr>`; }).join('')}
-    </tbody></table></div>`;
-  const acctTable = `<div class="card"><div class="wh"><b>계좌별</b><span class="small">이체 대상: ${tAcc.map(a => a.name).join(', ')}</span></div>
-    <table class="plain st"><thead><tr><th></th><th>이번 달 전체</th><th>이미 나감</th><th>남음 (이체 필요)</th><th class="nx">다음 달 예상</th></tr></thead><tbody>
-    ${accts.map(a => { const t = T(a), n = N(a);
-      return `<tr class="${a.transfer ? '' : 'dim'}"><th>${esc(a.name)}${a.note ? `<span class="small"> · ${esc(a.note)}</span>` : ''}</th>
-        <td>${won(t.total)}${t.varPending ? ' <span class="tag">+카드 미입력</span>' : ''}</td><td>${won(t.paid)}</td><td><b>${a.transfer ? won(t.left) : '—'}</b></td><td class="nx">${won(n.total)}</td></tr>`; }).join('')}
-    <tr class="totr"><th>이체 대상 합계</th><td>${won(sumTot)}</td><td>${won(sumTot - sumLeft)}</td><td><b>${won(sumLeft)}</b></td><td class="nx">${won(sumNext)}</td></tr></tbody></table></div>`;
-  const manage = `<details class="card more"><summary>대출 항목 관리 (${(set.loans || []).length}건)</summary>
+    </tbody></table></details>`;
+  const manage = `<details class="card more"><summary>대출 항목 관리</summary>
     <table class="plain st"><thead><tr><th>항목</th><th>계좌</th><th>납부일</th><th>금액</th><th></th></tr></thead><tbody>
     ${(set.loans || []).map(l => `<tr class="${l.active === false ? 'dim' : ''}"><th>${esc(l.name)}</th><td>${esc(l.account)}</td><td>매월 ${l.day}일<span class="small"> (휴일이면 다음 영업일)</span></td><td>${l.variable ? '변동' : (() => { const e = loanEst(l, '9999-12'); return e.n > 1 && e.min !== e.max ? `${won(e.min)}~${won(e.max)}` : won(e.est); })()}</td><td><button class="link" data-el="${esc(l.id)}">수정</button></td></tr>`).join('')}
     </tbody></table>
@@ -592,12 +582,8 @@ function renderLoans() {
     <input type="file" id="loanFile" accept=".json" hidden>
     <p class="p" style="margin:8px 0 0">금액은 매달 조금씩 달라질 수 있어요. 예정 금액은 마지막 납부 금액이고, 실제 납부를 기록하면 자동으로 그 금액으로 바뀌어요.</p></details>`;
   const hw = +m.slice(0, 4) > HOLIDAY_YEARS_KNOWN ? `<div class="card small" style="color:var(--warn)">${m.slice(0, 4)}년 한국 공휴일 정보가 아직 앱에 없어서 주말만 반영했어요. 업데이트가 필요해요.</div>` : '';
-  view.innerHTML = `<div class="home3 loans">${hw}${head}${cardBox}${sched}${acctTable}${mtRow}${hist}${manage}</div>`;
+  view.innerHTML = `<div class="home3 loans">${hw}${head}${sched}${mtRow}${hist}${manage}</div>`;
   view.querySelectorAll('[data-payg]').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); payGroup(groups[b.dataset.payg].filter(x => !x.done), b.dataset.payg, m); });
-  view.querySelectorAll('[data-vps]').forEach(b => b.onclick = async () => {
-    const id = b.dataset.vps, v = evalAmt(view.querySelector(`[data-vp="${id}"]`).value || '0') || 0;
-    await store.saveSettings({ ...S.settings, loanPlanned: { ...(S.settings.loanPlanned || {}), [m + '|' + id]: v } }); toast(v ? `청구액 ${won(v)} 저장 · 이체해 둘 돈에 반영됨` : '청구액 지움');
-  });
   $('#mtEdit') && ($('#mtEdit').onclick = async () => {
     const b2 = prompt(`${mt.name} 마통 사용 중인 금액 (은행 앱 잔액, 원)`, String(mt.balance)); if (b2 === null) return;
     const bal = evalAmt(String(b2).replace('-', '')); if (bal === null) return toast('금액을 확인해 주세요');
@@ -605,8 +591,9 @@ function renderLoans() {
     await store.saveSettings({ ...S.settings, loanAccounts: accts.map(a => a.name === mt.name ? { ...a, balance: bal, limit: evalAmt(lim || '0') || 0, balanceDate: todayStr() } : a) }); toast('마통 잔액 저장됨');
   });
   view.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => { S.month = b.dataset.goto; render(); });
-  view.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => payLoan(b.dataset.pay, m));
-  view.querySelectorAll('[data-lp]').forEach(b => b.onclick = () => editLoanPay(S.tx.find(t => t.id === b.dataset.lp)));
+  view.querySelectorAll('[data-li]').forEach(b => b.onclick = () => loanItemDialog(rows.find(x => x.l.id === b.dataset.li), m));
+  $('#addVar') && ($('#addVar').onclick = () => { const l = set.loans.find(l => l.variable && l.active !== false && !rows.some(x => x.l.id === l.id));
+    const due = bizDay(m + '-' + pad(Math.min(l.day || 14, daysInMonth(m)))); loanItemDialog({ l, ps: [], paid: 0, done: false, ov: null, due, plan: 0, isNew: true }, m); });
   view.querySelectorAll('[data-el]').forEach(b => b.onclick = () => editLoan(set.loans.find(l => l.id === b.dataset.el)));
   $('#loanAdd') && ($('#loanAdd').onclick = () => editLoan());
   bindLoanImport();
@@ -626,36 +613,53 @@ function bindLoanImport() {
     e.target.value = '';
   });
 }
+/** 그날 예정 건을 예정 날짜·금액 그대로 '빠져나감'으로 기록 (나중에 각각 수정 가능) */
 async function payGroup(xs, date, month) {
-  const xs2 = xs.filter(x => x.plan > 0);
-  if (!xs2.length) return toast('카드 청구액을 먼저 입력해 주세요');
-  const dd = prompt(`${xs2.map(x => x.l.name).join(', ')}\n합계 ${won(xs2.reduce((s, x) => s + x.plan, 0))} — 예상 금액으로 기록해요.\n금액이 다른 건은 펼쳐서 하나씩 고칠 수 있어요.\n\n실제로 빠져나간 날짜 (YYYY-MM-DD)`, date);
-  if (dd === null) return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || ym(dd) !== month) return toast(`${+month.slice(5)}월 날짜로 넣어 주세요`);
-  const ts = xs2.map(x => ({ id: `loan-${x.l.id}-${month}`, date: dd, kind: 'loan', loanId: x.l.id, account: x.l.account, cat: x.l.name, amount: x.plan, memo: '', ts: Date.now() }));
+  const xs2 = xs.filter(x => x.plan > 0); if (!xs2.length) return;
+  const ts = xs2.map(x => ({ id: `loan-${x.l.id}-${month}`, date: x.due, kind: 'loan', loanId: x.l.id, account: x.l.account, cat: x.l.name, amount: x.plan, memo: '', ts: Date.now() }));
   await store.saveMany(ts);
-  undoable(`${ts.length}건 납부 기록 · ${won(ts.reduce((s, t) => s + t.amount, 0))}`, async () => { for (const t of ts) await store.deleteTx(t.id); });
+  undoable(`${ts.length}건 빠져나감으로 기록 · ${won(ts.reduce((s, t) => s + t.amount, 0))} · 다르면 항목을 눌러 수정`, async () => { for (const t of ts) await store.deleteTx(t.id); });
 }
-async function payLoan(loanId, month) {
-  const l = S.settings.loans.find(x => x.id === loanId); if (!l) return;
-  const due = bizDay(month + '-' + pad(Math.min(l.day, daysInMonth(month))));
-  const date = due;
-  const a = prompt(`${l.name} · ${month.slice(5)}월 실제로 빠져나간 금액 (원)\n(이자에 따라 달라지니 은행 앱 금액으로 고쳐 주세요)`, l.variable ? String((S.settings.loanPlanned || {})[month + '|' + l.id] || '') : String(loanEst(l, month).est)); if (a === null) return;
-  const amt = evalAmt(a); if (!amt) return toast('금액을 확인해 주세요');
-  const dd = prompt('실제로 빠져나간 날짜 (YYYY-MM-DD)', date); if (dd === null) return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || ym(dd) !== month) return toast(`${+month.slice(5)}월 날짜로 넣어 주세요 (예: ${date})`);
-  const t = { id: `loan-${l.id}-${month}`, date: dd, kind: 'loan', loanId: l.id, account: l.account, cat: l.name, amount: amt, memo: '', ts: Date.now() };
-  await store.saveTx(t);
-  undoable(`${l.name} ${won(amt)} 납부 기록`, () => store.deleteTx(t.id));
-}
-async function editLoanPay(p) {
-  if (!p) return;
-  const a = prompt(`${p.cat} · 납부 금액 (원)\n비우고 확인하면 기록 삭제`, String(p.amount)); if (a === null) return;
-  if (a.trim() === '') { await store.deleteTx(p.id); return undoable('납부 기록 삭제됨', () => store.saveTx(p)); }
-  const amt = evalAmt(a); if (!amt) return toast('금액을 확인해 주세요');
-  const d = prompt('빠져나간 날짜 (YYYY-MM-DD)', p.date); if (d === null) return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || ym(d) !== ym(p.date)) return toast('같은 달 날짜로 넣어 주세요 (예: 2026-12-08)');
-  await store.saveTx({ ...p, amount: amt, date: d }); toast('수정됨');
+/** 항목 하나: 날짜·금액·납부 여부를 한 화면에서 수정 */
+function loanItemDialog(x, month) {
+  if (!x) return;
+  const l = x.l, first = month + '-01', last = month + '-' + pad(daysInMonth(month));
+  const amt = x.done ? x.paid : x.plan, date = x.done ? x.ps[0].date : x.due;
+  alertBox(`<h3>${esc(l.name)} · ${+month.slice(5)}월</h3><p class="small" style="margin-bottom:10px">${esc(l.account)} 계좌${x.range?.n ? ` · 최근 ${x.range.min === x.range.max ? won(x.range.min) : `${won(x.range.min)}~${won(x.range.max)}`}` : ''}</p>
+    <div class="form-grid">
+      <label>금액 (원)<input id="liAmt" inputmode="numeric" value="${amt || ''}" placeholder="${l.variable ? '청구액' : ''}"></label>
+      <label>날짜<input id="liDate" type="date" value="${date}" min="${first}" max="${last}"></label>
+      <label style="grid-column:1/-1">상태<select id="liSt"><option value="paid" ${x.done || (x.isNew && date <= todayStr()) ? 'selected' : ''}>빠져나감 (실제 기록)</option><option value="plan" ${!x.done && !(x.isNew && date <= todayStr()) ? 'selected' : ''}>예정</option></select></label>
+    </div>
+    <div class="btns" style="margin-top:14px">${x.isNew ? '' : `<button class="ghost danger" id="liDel">${l.variable ? '이번 달 카드 대금 지우기' : x.done ? '기록 지우기 (예정으로)' : x.ov ? '수정 취소 (자동 예상으로)' : ''}</button>`}<button class="ghost" id="liCancel">닫기</button><button class="primary" id="liSave">저장</button></div>`);
+  const box = $('#infoBox'); box.querySelector('.sheet-actions')?.remove();
+  const delBtn = $('#liDel'); if (delBtn && !delBtn.textContent) delBtn.remove();
+  const key = month + '|' + l.id, setOv = async v => { const lp = { ...(S.settings.loanPlanned || {}) }; if (v) lp[key] = v; else delete lp[key]; await store.saveSettings({ ...S.settings, loanPlanned: lp }); };
+  $('#liCancel').onclick = () => box.hidden = true;
+  $('#liSave').onclick = async () => {
+    const a = evalAmt($('#liAmt').value || ''), d = $('#liDate').value, st = $('#liSt').value;
+    if (!a) return toast('금액을 넣어 주세요');
+    if (!d || ym(d) !== month) return toast(`${+month.slice(5)}월 날짜로 넣어 주세요`);
+    box.hidden = true;
+    const id = `loan-${l.id}-${month}`;
+    if (st === 'paid') {
+      for (const p of x.ps) if (p.id !== id) await store.deleteTx(p.id);
+      await store.saveTx({ id, date: d, kind: 'loan', loanId: l.id, account: l.account, cat: l.name, amount: a, memo: '', ts: Date.now() });
+      if (x.ov || l.variable) await setOv(l.variable ? { amount: a, date: d } : null);
+      toast(`${l.name} ${+d.slice(5, 7)}/${+d.slice(8)} ${won(a)} 빠져나감`);
+    } else {
+      for (const p of x.ps) await store.deleteTx(p.id);
+      const auto = bizDay(month + '-' + pad(Math.min(l.day || 1, daysInMonth(month))));
+      await setOv(l.variable || a !== loanEst(l, month).est || d !== auto ? { amount: a, date: d } : null);
+      toast(`${l.name} 예정 ${+d.slice(5, 7)}/${+d.slice(8)} ${won(a)}`);
+    }
+  };
+  delBtn && delBtn.isConnected && (delBtn.onclick = async () => {
+    box.hidden = true;
+    for (const p of x.ps) await store.deleteTx(p.id);
+    if (l.variable || !x.done) await setOv(null);
+    toast(l.variable ? '이번 달 카드 대금 지움' : x.done ? '기록 지움 · 예정으로 돌아감' : '자동 예상으로 돌아감');
+  });
 }
 async function editLoan(l) {
   const isNew = !l; l = l || { id: 'L' + uid(), name: '', account: '신한', day: 10, amount: 0, active: true };
