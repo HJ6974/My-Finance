@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v24';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -41,7 +41,7 @@ function evalAmt(s) {
 function payCalc(p) {
   const ord = p.ord * p.rate, sat = p.sat * p.rate * p.satL, sun = p.sun * p.rate * p.sunL, ot = p.ot * p.rate * p.otL;
   const gross = ord + sat + sun + ot, tax = gross * p.payg;
-  return { ord, sat, sun, ot, gross: r2(gross), tax: r2(tax), net: r2(gross - tax), sup: r2(gross * p.super) };
+  return { ord, sat, sun, ot, gross: r2(gross), tax: r2(tax), net: r2(gross - tax), sup: r2((ord + sat + sun) * p.super) }; // Super는 초과근무 제외(OTE)
 }
 
 /* ───────────── stores ───────────── */
@@ -152,13 +152,13 @@ function openingOf(month) { const prevEnd = addMonths(month, 0) + '-00'; return 
 function render() {
   $('#monthLabel').textContent = monthName(S.month);
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  $('#fab').hidden = !S.ready || S.tab === 'settings';
-  $('.top').style.visibility = S.ready && S.tab !== 'settings' ? 'visible' : 'hidden';
+  $('#fab').hidden = !S.ready || S.tab === 'settings' || S.tab === 'super';
+  $('.top').style.visibility = S.ready && S.tab !== 'settings' && S.tab !== 'super' ? 'visible' : 'hidden';
   $('#todayM').hidden = S.month === ym(todayStr());
   document.body.classList.toggle('wide', wide());
   document.body.classList.toggle('locked', !S.ready);
   if (!S.ready) return;
-  ({ home: renderHome, sheet: renderSheet, list: renderList, income: renderIncome, loans: renderLoans, settings: renderSettings })[S.tab]();
+  ({ home: renderHome, sheet: renderSheet, list: renderList, income: renderIncome, loans: renderLoans, super: renderSuper, settings: renderSettings })[S.tab]();
 }
 
 const mq = window.matchMedia('(min-width: 960px)');
@@ -682,6 +682,187 @@ async function editLoan(l) {
   $('#lnDel') && ($('#lnDel').onclick = async () => { if (!confirm('이 대출 항목을 삭제할까요? (납부 기록은 남아요)')) return; box.hidden = true; await store.saveSettings({ ...S.settings, loans: S.settings.loans.filter(x => x.id !== l.id) }); });
 }
 
+/* ───── 페이슬립 PDF 읽기 ───── */
+function slipLines(items) {
+  const rows = [];
+  for (const it of items) { if (!it.str.trim()) continue; const y = it.transform[5], x = it.transform[4];
+    let r = rows.find(r => Math.abs(r.y - y) < 3); if (!r) rows.push(r = { y, xs: [] }); r.xs.push({ x, s: it.str.trim() }); }
+  return rows.sort((a, b) => b.y - a.y).map(r => r.xs.sort((a, b) => a.x - b.x).map(o => o.s).join(' '));
+}
+function parseSlip(lines) {
+  const T = lines.join('\n'), num = s => parseFloat(String(s).replace(/[$,]/g, ''));
+  const g = (re, i = 1) => { const m = T.match(re); return m ? m[i] : null; };
+  const dmy = s => s ? `${s.slice(6, 10)}-${s.slice(3, 5)}-${s.slice(0, 2)}` : null;
+  const pay = dmy(g(/Payment Date:\s*(\d\d\/\d\d\/\d{4})/));
+  const period = g(/Pay Period:\s*(\d\d\/\d\d\/\d{4})\s*-\s*(\d\d\/\d\d\/\d{4})/, 2);
+  if (!pay) throw new Error('지급일(Payment Date)을 못 찾았어요');
+  const pi = lines.findIndex(l => /^PAID BY/i.test(l.trim()) || /PAID BY$/i.test(l.trim()));
+  const employer = pi >= 0 ? (lines[pi + 1] || '').replace(/^.*?([A-Z][A-Z &'.-]+(PTY|LTD|LIMITED)[A-Z .]*)$/, '$1').trim() : '';
+  const basis = /Employment Basis:\s*(Casual|Part-time|Full-time)/i.exec(T)?.[1] || '';
+  const h = { ord: 0, sat: 0, sun: 0, ot: 0 }, amt = { ord: 0, sat: 0, sun: 0, ot: 0 }; let rate = 0;
+  const wl = /^(.+?)\s+(\d+(?:\.\d+)?)\s+\$([\d,.]+)\s+\$([\d,.]+)/;
+  for (const l of lines) { const m = wl.exec(l); if (!m || !/hourly|saturday|sunday|overtime|public holiday|ordinary|base/i.test(m[1])) continue; const name = m[1], hrs = num(m[2]), r = num(m[3]), a = num(m[4]);
+    const k = /overtime/i.test(name) ? 'ot' : /saturday/i.test(name) ? 'sat' : /sunday|public holiday/i.test(name) ? 'sun' : 'ord';
+    h[k] += hrs; amt[k] += a; if (k === 'ord' && !rate) rate = r; }
+  const gross = num(g(/Total Earnings:\s*\$([\d,.]+)/)), net = num(g(/Net Pay:\s*\$([\d,.]+)/));
+  const line = re => lines.find(l => re.test(l)) || '';
+  const lastAmt = (l, i) => { const ms = l.match(/\$[\d,.]+/g) || []; return ms.length > i ? num(ms[i]) : 0; };
+  const tax = lastAmt(line(/^PAYG\b/), 0), sup = lastAmt(line(/^(SGC|Super(?!annuation))/i), 0);
+  const lv = re => { const ns = (line(re).match(/[\d.]+/g) || []).map(Number); return ns.length >= 3 ? { acc: ns[ns.length - 3], used: ns[ns.length - 2], bal: ns[ns.length - 1] } : null; };
+  const fund = (line(/^(SGC|Super(?!annuation))/i).match(/-\s*([A-Za-z][A-Za-z ]+?)\s*-/) || [])[1] || '';
+  return { pay, periodEnd: dmy(period), employer, basis, rate, h, amt, gross, net, tax, sup, fund, annual: lv(/^Annual Leave/i), sick: lv(/^(Sick|Personal)/i) };
+}
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/';
+async function readSlipPdf(file) {
+  const pdfjs = await import(PDFJS + 'pdf.min.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  let items = []; for (let i = 1; i <= doc.numPages; i++) items = items.concat((await (await doc.getPage(i)).getTextContent()).items);
+  const lines = slipLines(items), sl = parseSlip(lines);
+  sl.freq = /Pay Frequency:\s*Fortnightly/i.test(lines.join(' ')) ? 'fortnightly' : /Pay Frequency:\s*Weekly/i.test(lines.join(' ')) ? 'weekly' : /Pay Frequency:\s*Monthly/i.test(lines.join(' ')) ? 'monthly' : null;
+  if (!sl.gross || sl.net == null) throw new Error('금액을 못 찾았어요');
+  return sl;
+}
+const prettyCo = s => s.replace(/\b(PTY|LTD|LIMITED|P\/L)\b\.?/gi, '').trim().toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+/** 페이슬립 여러 장 → 수입 기록 + 직장 설정(시급·형태·leave 잔액) + Super 펀드 */
+async function importSlips(files) {
+  toast('페이슬립 읽는 중…', 20000);
+  const slips = [], fails = [];
+  for (const f of files) { try { slips.push(await readSlipPdf(f)); } catch (e) { fails.push(`${f.name}: ${e.message}`); } }
+  if (!slips.length) return alertBox(`<h3>페이슬립을 못 읽었어요</h3><p class="p">${fails.map(esc).join('<br>')}</p>`);
+  slips.sort((a, b) => a.pay.localeCompare(b.pay));
+  let jobs = getJobs().map(j => ({ ...j })); const set = { ...S.settings };
+  const norm = x => (x || '').toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
+  const txs = [], dels = [];
+  for (const sl of slips) {
+    let j = jobs.find(j => j.employer && norm(j.employer) === norm(sl.employer)) || jobs.find(j => norm(j.name) && norm(sl.employer).includes(norm(j.name)));
+    if (!j && jobs.length === 1 && !jobs[0].employer) { j = jobs[0]; if (/^(job ?\d*|기본 직장)$/i.test(j.name)) j.name = prettyCo(sl.employer); }
+    if (!j) { j = { id: 'j' + uid(), name: prettyCo(sl.employer) || '새 직장', ...JOB_DEFAULT }; jobs.push(j); }
+    j.employer = sl.employer;
+    const ote = sl.gross - sl.amt.ot, id = `slip-${norm(sl.employer).slice(0, 20)}-${sl.pay}`;
+    const pay = { ord: sl.h.ord, sat: sl.h.sat, sun: sl.h.sun, ot: sl.h.ot, rate: sl.rate, satL: sl.h.sat ? r2(sl.amt.sat / sl.h.sat / sl.rate * 100) / 100 : j.satL,
+      sunL: sl.h.sun ? r2(sl.amt.sun / sl.h.sun / sl.rate * 100) / 100 : j.sunL, otL: sl.h.ot ? r2(sl.amt.ot / sl.h.ot / sl.rate * 100) / 100 : j.otL,
+      payg: sl.gross ? Math.round(sl.tax / sl.gross * 1e4) / 1e4 : 0, super: ote ? Math.round(sl.sup / ote * 1000) / 1000 : j.super,
+      jobId: j.id, job: j.name, gross: sl.gross, tax: sl.tax, supAmt: sl.sup, basis: sl.basis, period: sl.periodEnd, slip: true };
+    txs.push({ id, ts: Date.now(), date: sl.pay, kind: 'income', cat: j.name, src: 'AU', amount: sl.net, memo: '페이슬립', pay });
+    // 같은 지급(같은 금액, 7일 이내)으로 이미 적어 둔 기록은 페이슬립 기록으로 교체
+    S.tx.filter(t => t.kind === 'income' && t.id !== id && Math.abs(t.amount - sl.net) < 0.01 && Math.abs(parseD(t.date) - parseD(sl.pay)) <= 7 * 864e5).forEach(t => dels.push(t));
+    const latest = S.tx.filter(t => t.pay?.slip && jobOf(t) === j.id).reduce((a, t) => t.date > a ? t.date : a, '');
+    if (sl.pay >= latest) Object.assign(j, { rate: sl.rate || j.rate, satL: pay.satL, sunL: pay.sunL, otL: pay.otL, payg: pay.payg, super: pay.super,
+      empType: /casual/i.test(sl.basis) ? 'casual' : sl.basis ? 'perm' : j.empType, freq: sl.freq || j.freq, anchor: sl.freq === 'fortnightly' ? sl.pay : j.anchor,
+      leaveBase: sl.annual ? { annual: sl.annual.bal, personal: sl.sick?.bal ?? 0, date: sl.pay } : j.leaveBase });
+  }
+  const fund = slips.map(x => x.fund).filter(Boolean).pop();
+  if (fund && !(set.superFund || {}).name) set.superFund = { ...(set.superFund || {}), name: fund };
+  const prevSettings = S.settings, oldTx = dels.slice();
+  await store.saveMany(txs);
+  for (const t of dels) if (!txs.some(x => x.id === t.id)) await store.deleteTx(t.id);
+  await store.saveSettings({ ...set, jobs });
+  toast(`페이슬립 ${slips.length}장 반영 완료`);
+  const last = slips[slips.length - 1], lj = jobs.find(j => j.employer === last.employer);
+  alertBox(`<h3>페이슬립 ${slips.length}장 반영됨</h3>
+    <table class="plain st" style="margin:8px 0"><thead><tr><th>지급일</th><th>시간</th><th>세전</th><th>실수령</th><th>Super</th></tr></thead><tbody>
+    ${slips.map(x => `<tr><th>${+x.pay.slice(5, 7)}/${+x.pay.slice(8)}</th><td>${r2(x.h.ord + x.h.sat + x.h.sun + x.h.ot)}h</td><td>${money(x.gross)}</td><td><b>${money(x.net)}</b></td><td>${money(x.sup)}</td></tr>`).join('')}</tbody></table>
+    <p class="p">${esc(lj?.name || '')}: ${esc(last.basis || '')} · 시급 ${money(last.rate)}${last.annual ? ` · Annual ${last.annual.bal}h · Personal ${last.sick?.bal ?? 0}h` : ''}${dels.length ? `<br>이미 적어 둔 같은 지급 ${dels.length}건은 페이슬립 기록으로 바꿨어요.` : ''}${fails.length ? `<br><span class="neg">못 읽음: ${fails.map(esc).join(', ')}</span>` : ''}</p>
+    <div class="btns"><button class="outline" id="goSup">연금·Leave 보기</button><button class="ghost" id="slipUndo">되돌리기</button></div>`);
+  $('#goSup').onclick = () => { $('#infoBox').hidden = true; S.tab = 'super'; render(); };
+  $('#slipUndo').onclick = async () => { $('#infoBox').hidden = true; for (const t of txs) await store.deleteTx(t.id); if (oldTx.length) await store.saveMany(oldTx); await store.saveSettings(prevSettings); toast('되돌림'); };
+}
+/* ───── 연금(Super) · Leave ───── */
+const ANNUAL_RATE = 1 / 13, PERSONAL_RATE = 1 / 26; // 4주/년, 10일/년 = 일한 정규 시간의 1/13, 1/26 (full·part-time)
+const DASP_TAX = { other: 0.35, whm: 0.65 };
+const slipsOf = jobId => S.tx.filter(t => t.pay && jobOf(t) === jobId);
+const ordHrs = p => (p.ord || 0) + (p.sat || 0) + (p.sun || 0);
+function leaveOf(j) {
+  const b = j.leaveBase || {}, from = b.date || '0000';
+  const hrs = slipsOf(j.id).filter(t => t.date > from && !/casual/i.test(t.pay.basis || '')).reduce((a, t) => a + ordHrs(t.pay), 0);
+  const taken = (S.settings.leaveTaken || []).filter(x => x.jobId === j.id && x.date > from);
+  const used = type => taken.filter(x => x.type === type).reduce((a, x) => a + x.hrs, 0);
+  const annualX = (b.annual || 0) + hrs * ANNUAL_RATE - used('annual'), annual = r2(annualX), personal = r2((b.personal || 0) + hrs * PERSONAL_RATE - used('personal'));
+  const load = j.leaveLoad ?? 0.175, gross = r2(Math.max(annualX, 0) * j.rate * (1 + load)), net = r2(gross * (1 - (j.payg || 0)));
+  return { annual, personal, hrs: r2(hrs), gross, net, load, from: b.date };
+}
+function superOf() {
+  const f = S.settings.superFund || {}, from = f.date || '0000';
+  const add = r2(S.tx.filter(t => t.pay && t.date > from).reduce((a, t) => a + (t.pay.supAmt ?? payCalc(t.pay).sup), 0));
+  const bal = r2((f.balance || 0) + add), tax = DASP_TAX[f.visa || 'other'];
+  return { f, add, bal, tax, dasp: r2(bal * (1 - tax)) };
+}
+function renderSuper() {
+  const jobs = getJobs(), su = superOf(), perm = jobs.filter(j => j.empType === 'perm'), L = perm.map(j => ({ j, ...leaveOf(j) }));
+  const lv = { net: L.reduce((a, x) => a + x.net, 0), gross: L.reduce((a, x) => a + x.gross, 0), annual: L.reduce((a, x) => a + x.annual, 0), personal: L.reduce((a, x) => a + x.personal, 0) };
+  const fd = d => d ? `${d.slice(2, 4)}.${+d.slice(5, 7)}.${+d.slice(8)}` : '';
+  view.innerHTML = `<div class="home3 supv">
+    <div class="sup2">
+      <button class="card sbig" id="supEdit"><div class="bl">Super 예상 잔액</div><div class="lbig num">${money(su.bal)}</div>
+        <div class="small">${su.f.date ? `펀드 ${money(su.f.balance || 0)} (${fd(su.f.date)}) + 이후 적립 ${money(su.add)}` : `적립 합계 ${money(su.add)} · 펀드 잔액을 넣어 주세요`}</div>
+        <div class="sline"><span>출국 시 받을 돈 (DASP, 세금 ${su.tax * 100}%)</span><b class="num">${money(su.dasp)}</b></div></button>
+      <div class="card sbig"><div class="bl">Leave 예상 환급금 (세후)</div><div class="lbig num">${money(lv.net)}</div>
+        <div class="small">${perm.length ? `Annual ${r2(lv.annual)}시간 · 세전 ${money(lv.gross)}` : 'Leave가 쌓이는 직장을 아래에서 골라 주세요'}</div>
+        <div class="sline"><span>Personal(병가) ${r2(lv.personal)}시간</span><span class="small">퇴사 시 지급 안 됨</span></div></div>
+    </div>
+    <div class="card"><div class="wh"><b>직장별</b><span class="small">누르면 고용형태·페이슬립 잔액·쓴 휴가를 고칠 수 있어요</span></div>
+      <table class="plain st jt"><thead><tr><th>직장</th><th class="nx">형태</th><th>Annual</th><th>Personal</th><th>환급금 (세후)</th></tr></thead><tbody>
+      ${jobs.map(j => { const x = j.empType === 'perm' ? leaveOf(j) : null;
+        return `<tr data-jl="${esc(j.id)}"><th>${esc(j.name)}</th><td class="nx">${j.empType === 'perm' ? 'Part/Full-time' : j.empType === 'casual' ? 'Casual' : '<span class="tag">선택</span>'}</td>
+        ${x ? `<td>${x.annual}h</td><td>${x.personal}h</td><td><b>${money(x.net)}</b></td>` : `<td colspan="3" class="small">${j.empType === 'casual' ? 'Casual은 leave 없음 (대신 시급에 25% loading 포함)' : ''}</td>`}</tr>`; }).join('')}
+      </tbody></table></div>
+    <p class="small" style="padding:0 4px">Annual은 일한 정규 시간(초과근무 제외)의 1/13, Personal은 1/26씩 쌓여요. 환급금 = Annual 시간 × 시급 × (1 + loading) − PAYG. 실제 금액은 Award·계약·세금에 따라 달라질 수 있어요.</p>
+  </div>`;
+  $('#supEdit').onclick = superDialog;
+  view.querySelectorAll('[data-jl]').forEach(r => r.onclick = () => leaveDialog(jobs.find(j => j.id === r.dataset.jl)));
+}
+function dlg(html, onSave) {
+  alertBox(html + `<div class="btns" style="margin-top:14px;justify-content:flex-end"><button class="ghost" id="dCancel">닫기</button><button class="primary" id="dSave">저장</button></div>`);
+  const box = $('#infoBox'); box.querySelector('.sheet-actions')?.remove();
+  $('#dCancel').onclick = () => box.hidden = true;
+  $('#dSave').onclick = async () => { if (await onSave() !== false) box.hidden = true; };
+  return box;
+}
+function superDialog() {
+  const f = S.settings.superFund || {};
+  dlg(`<h3>Super 펀드</h3><p class="small" style="margin-bottom:10px">펀드 앱에 나온 잔액과 날짜를 넣으면, 그 뒤 페이슬립의 Super만 더해서 보여줘요.</p>
+    <div class="form-grid"><label style="grid-column:1/-1">펀드 이름<input id="sfN" value="${esc(f.name || '')}" placeholder="예: AustralianSuper"></label>
+    <label>잔액 ($)<input id="sfB" inputmode="decimal" value="${f.balance ?? ''}"></label><label>기준일<input id="sfD" type="date" value="${f.date || todayStr()}"></label>
+    <label style="grid-column:1/-1">비자 (출국 시 DASP 세율)<select id="sfV"><option value="other" ${f.visa !== 'whm' ? 'selected' : ''}>학생·기타 비자 (35%)</option><option value="whm" ${f.visa === 'whm' ? 'selected' : ''}>워킹홀리데이 417/462 (65%)</option></select></label></div>`,
+  async () => {
+    const b = evalAmt($('#sfB').value || '0'); if (b === null) { toast('잔액을 확인해 주세요'); return false; }
+    await store.saveSettings({ ...S.settings, superFund: { name: $('#sfN').value.trim(), balance: b, date: $('#sfD').value, visa: $('#sfV').value } }); toast('Super 저장됨');
+  });
+}
+function leaveDialog(j) {
+  if (!j) return;
+  const b = j.leaveBase || {}, taken = (S.settings.leaveTaken || []).filter(x => x.jobId === j.id).sort((a, c) => c.date.localeCompare(a.date));
+  const box = dlg(`<h3>${esc(j.name)} · Leave</h3>
+    <div class="form-grid">
+      <label style="grid-column:1/-1">고용형태<select id="lvT"><option value="casual" ${j.empType !== 'perm' ? 'selected' : ''}>Casual (leave 없음)</option><option value="perm" ${j.empType === 'perm' ? 'selected' : ''}>Part-time / Full-time (leave 쌓임)</option></select></label>
+      <div class="perm-only" style="grid-column:1/-1;display:contents">
+      <label>페이슬립 Annual 잔액 (시간)<input id="lvA" inputmode="decimal" value="${b.annual ?? ''}" placeholder="모르면 비워 두기"></label>
+      <label>페이슬립 Personal 잔액 (시간)<input id="lvP" inputmode="decimal" value="${b.personal ?? ''}" placeholder="모르면 비워 두기"></label>
+      <label>잔액 기준일 (페이슬립 날짜)<input id="lvD" type="date" value="${b.date || ''}"></label>
+      <label>Leave loading (%)<input id="lvL" inputmode="decimal" value="${r2((j.leaveLoad ?? 0.175) * 100)}"></label></div>
+    </div>
+    <div class="perm-only"><div class="h2" style="margin-top:14px;font-size:14px">쓴 휴가</div>
+      <div class="lvadd"><input id="lvTD" type="date" value="${todayStr()}"><select id="lvTT"><option value="annual">Annual</option><option value="personal">Personal</option></select><input id="lvTH" inputmode="decimal" placeholder="시간"><button class="chip" id="lvTAdd">추가</button></div>
+      ${taken.map(x => `<div class="set-row small"><span>${x.date} · ${x.type === 'annual' ? 'Annual' : 'Personal'} ${x.hrs}시간</span><button class="link" data-lvdel="${x.id}">삭제</button></div>`).join('') || '<p class="small">기록 없음</p>'}
+    </div>`,
+  async () => { await store.saveSettings({ ...S.settings, jobs: formJobs() }); toast(`${j.name} 저장됨`); });
+  function formJobs() {
+    const num = v => v.trim() === '' ? undefined : parseFloat(v);
+    const nb = { annual: num($('#lvA').value), personal: num($('#lvP').value), date: $('#lvD').value || undefined };
+    return getJobs().map(x => x.id === j.id ? { ...x, empType: $('#lvT').value, leaveLoad: (parseFloat($('#lvL').value) || 0) / 100, leaveBase: nb } : x);
+  }
+  const tog = () => box.querySelectorAll('.perm-only').forEach(e => e.style.display = $('#lvT').value === 'perm' ? '' : 'none');
+  $('#lvT').onchange = tog; tog();
+  $('#lvTAdd').onclick = async () => {
+    const h = parseFloat($('#lvTH').value); if (!h) return toast('시간을 넣어 주세요');
+    await store.saveSettings({ ...S.settings, jobs: formJobs(), leaveTaken: [...(S.settings.leaveTaken || []), { id: uid(), jobId: j.id, type: $('#lvTT').value, date: $('#lvTD').value, hrs: h }] });
+    toast('휴가 기록됨'); leaveDialog(getJobs().find(x => x.id === j.id));
+  };
+  box.querySelectorAll('[data-lvdel]').forEach(b2 => b2.onclick = async () => {
+    await store.saveSettings({ ...S.settings, jobs: formJobs(), leaveTaken: (S.settings.leaveTaken || []).filter(x => x.id !== b2.dataset.lvdel) });
+    leaveDialog(getJobs().find(x => x.id === j.id));
+  });
+}
 function renderIncome() {
   const jobs = getJobs();
   if (!jobs.find(j => j.id === payDraft.jobId)) payDraft.jobId = jobs[0].id;
@@ -701,6 +882,9 @@ function renderIncome() {
       <div class="stat"><div class="label">KR</div><div class="v num">${money0(kr)}</div></div>
     </div>
     <div class="two-col"><div class="card"><div class="h2">주급 계산 <span class="label num">시급 ${money(p.rate)}</span></div>
+      <button class="primary slipbtn" id="slipUp">페이슬립 PDF 올리기 <span class="small">여러 장 한 번에 · 수입·Super·Leave 자동 반영</span></button>
+      <input type="file" id="slipFile" accept="application/pdf,.pdf" multiple hidden>
+      <div class="small" style="margin:10px 0 6px">또는 시간으로 직접 계산</div>
       <div class="filters" style="flex-wrap:wrap">${jobs.map(j => `<button class="chip ${j.id === p.id ? 'on' : ''}" data-job="${esc(j.id)}">${esc(j.name)}</button>`).join('')}<button class="chip" id="addJobGo">+ 직장</button></div>
       <div class="form-grid">
         <label style="grid-column:1/-1">지급일<input type="date" id="pDate" value="${payDraft.date}"></label>
@@ -738,6 +922,8 @@ function renderIncome() {
   view.querySelectorAll('[data-job]').forEach(b => b.onclick = () => { payDraft.jobId = b.dataset.job; renderIncome(); });
   $('#pLast') && ($('#pLast').onclick = () => { const l = lastSlip(p.id).pay; Object.assign(payDraft, { ord: l.ord || '', sat: l.sat || '', sun: l.sun || '', ot: l.ot || '' }); renderIncome(); });
   $('#addJobGo').onclick = () => { S.tab = 'settings'; S.focusJobs = true; render(); };
+  $('#slipUp').onclick = () => $('#slipFile').click();
+  $('#slipFile').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) importSlips(fs); };
   $('#pSave').onclick = async () => {
     const { h, c } = upd(); const savedDate = payDraft.date;
     if (!c.gross) return toast('근무 시간을 입력하세요');

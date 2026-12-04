@@ -599,3 +599,19 @@ table.st tr.cur td,table.st tr.cur th{background:color-mix(in srgb,var(--accent)
 .mtline{display:flex;width:100%;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .mtline:hover{border-color:var(--sub)}
 @media (max-width:959px){.lhead .lh-r div{align-items:flex-start}}
+
+.sup2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.sup2 .card{margin-bottom:0}
+.sbig{display:block;width:100%;text-align:left;font:inherit;color:inherit}
+button.sbig{cursor:pointer} button.sbig:hover{border-color:var(--sub)}
+.sbig .bl{font-size:13px;color:var(--sub)}
+.sbig .lbig{font-size:32px;font-weight:700;letter-spacing:-.5px;margin:2px 0 4px}
+.sbig .sline{display:flex;justify-content:space-between;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:13px;color:var(--sub)}
+.sbig .sline b{color:var(--text);font-size:15px}
+.supv .jt tbody tr{cursor:pointer} .supv .jt tbody tr:hover{background:var(--chip)}
+.supv > .card:not(.sbig){margin-top:12px}
+.lvadd{display:grid;grid-template-columns:1fr 1fr 70px auto;gap:6px;align-items:center}
+@media (max-width:959px){.sup2{grid-template-columns:1fr} .sbig .lbig{font-size:28px}}
+@media (max-width:959px){.supv .jt .nx{display:none} .lvadd{grid-template-columns:1fr 1fr} }
+.slipbtn{width:100%;display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px;margin-bottom:6px}
+.slipbtn .small{color:inherit;opacity:.8;font-weight:400}
