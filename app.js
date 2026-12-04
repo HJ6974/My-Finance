@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v28';
+const APP_VERSION = 'v31';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -197,7 +197,7 @@ function renderHome() {
   const days = Object.entries(byDay);
   const shown = S.homeAll ? days : days.slice(0, 7);
   const listHTML = days.length ? `<table class="plain">${shown.map(([d, ts]) => `<tr class="dh"><th colspan="3">${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]})</th><th class="r num">${money(ts.reduce((a, t) => a + t.amount, 0))}</th></tr>
-      ${ts.map(t => `<tr class="lr" data-id="${esc(t.id)}"><td></td><td>${esc(t.cat)}${t.kind === 'fixed' ? ' <span class="tag">고정</span>' : ''}</td><td class="muted">${esc(t.memo || '')}</td><td class="r num">${money(t.amount)}</td></tr>`).join('')}`).join('')}</table>
+      ${ts.map(t => `<tr class="lr" data-id="${esc(t.id)}"><td></td><td>${esc(catLabel(t))}${t.kind === 'fixed' ? ' <span class="tag">고정</span>' : ''}</td><td class="muted">${esc(t.memo || '')}</td><td class="r num">${money(t.amount)}</td></tr>`).join('')}`).join('')}</table>
       ${days.length > 7 ? `<button class="link" id="moreDays" style="margin-top:8px">${S.homeAll ? '접기' : `나머지 ${days.length - 7}일 더 보기`}</button>` : ''}` : '<div class="empty">이 달 지출 기록이 없어요</div>';
   view.innerHTML = `<div class="home3">${big}
     <div class="w2">${where('생활비 · 어디에 썼나', byCat('expense'), s.expense, 'var(--accent)')}${where('고정비', byCat('fixed'), s.fixed, '#8b8f97')}</div>
@@ -297,7 +297,7 @@ function tableHTML(list, showDate = true) {
   return `<table class="tbl"><thead><tr>${showDate ? '<th>날짜</th>' : ''}<th>카테고리</th><th>메모</th><th>구분</th><th class="r">금액</th></tr></thead><tbody>${list.map(t => {
     const inc = t.kind === 'income';
     return `<tr class="item-row" data-id="${esc(t.id)}">${showDate ? `<td class="num muted">${+t.date.slice(5, 7)}/${+t.date.slice(8)} (${WD[parseD(t.date).getDay()]})</td>` : ''}
-      <td><span class="dot" style="background:${inc ? 'var(--good)' : colorOf(t.cat)}"></span>${esc(t.cat)}</td>
+      <td><span class="dot" style="background:${inc ? 'var(--good)' : colorOf(t.cat)}"></span>${esc(catLabel(t))}</td>
       <td class="muted">${esc([t.memo, t.expr ? t.expr : '', t.pay ? `${t.pay.ord + t.pay.sat + t.pay.sun + t.pay.ot}시간` : ''].filter(Boolean).join(' · '))}</td>
       <td><span class="tag">${inc ? (t.src || '수입') : t.kind === 'fixed' ? (t.auto ? '고정·자동' : '고정비') : '지출'}</span></td>
       <td class="r num ${inc ? 'pos' : ''}"><b>${inc ? '+' : ''}${money(t.amount)}</b></td></tr>`;
@@ -347,7 +347,7 @@ function itemHTML(t) {
   const isInc = t.kind === 'income';
   const sub = [t.memo, t.kind === 'fixed' ? '고정비' : '', t.auto ? '자동' : '', t.pay ? `${t.pay.ord + t.pay.sat + t.pay.sun + t.pay.ot}시간` : ''].filter(Boolean).join(' · ');
   return `<button class="item" data-id="${esc(t.id)}"><span class="dot" style="background:${isInc ? 'var(--good)' : colorOf(t.cat)}"></span>
-    <span class="c"><b>${esc(t.cat)}</b>${isInc && t.src ? `<span class="tag" style="display:inline">${esc(t.src)}</span>` : ''}${sub ? `<span>${esc(sub)}</span>` : ''}</span>
+    <span class="c"><b>${esc(catLabel(t))}</b>${isInc && t.src ? `<span class="tag" style="display:inline">${esc(t.src)}</span>` : ''}${sub ? `<span>${esc(sub)}</span>` : ''}</span>
     <span class="a num ${isInc ? 'pos' : ''}">${isInc ? '+' : ''}${money(t.amount)}</span></button>`;
 }
 function bindItems() { view.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openSheet(S.tx.find(t => t.id === b.dataset.id))); }
@@ -430,7 +430,7 @@ function renderList() {
   const f = S.listFilter, q = (S.q || '').toLowerCase(), cal = S.listView === 'cal';
   if (S.selDay && ym(S.selDay) !== S.month) S.selDay = null;
   const filtered = list.filter(t => f === 'all' || (f === 'income' ? t.kind === 'income' : f === 'fixed' ? t.kind === 'fixed' : t.cat === f && t.kind === 'expense'))
-    .filter(t => !q || (t.cat + ' ' + (t.memo || '') + ' ' + t.amount).toLowerCase().includes(q))
+    .filter(t => !q || (t.cat + ' ' + catLabel(t) + ' ' + (t.memo || '') + ' ' + t.amount).toLowerCase().includes(q))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
   const shown = cal && S.selDay ? filtered.filter(t => t.date === S.selDay) : filtered;
   const total = shown.reduce((a, t) => a + (t.kind === 'income' ? 0 : t.amount), 0);
@@ -472,6 +472,9 @@ function normalizeSettings(raw = {}) {
   return s;
 }
 const jobOf = t => t.pay?.jobId || 'j1';
+/** 직장 이름은 설정의 현재 이름으로 (이름을 바꾸면 지난 기록에도 바로 반영) */
+const catLabel = t => t.pay ? jobName(t) : t.cat;
+const jobName = t => (S.settings.jobs || []).find(j => j.id === jobOf(t))?.name || t.pay?.job || t.cat;
 const FREQ_N = { weekly: '매주', fortnightly: '2주마다', monthly: '매월' };
 /** 페이일 계산: dir=+1 → 오늘 이후(오늘 포함) 다음 페이일, dir=-1 → 오늘 이전(오늘 포함) 최근 페이일 */
 function payDate(j, dir = 1, from = todayStr()) {
@@ -742,7 +745,7 @@ function slipsListHTML(all) {
   if (!ss.length) return '';
   return `<div class="card slips"><div class="wh"><b>페이슬립 모아보기 <span class="small">${ss.length}장</span></b>${ss.some(t => t.pay.file) ? '<button class="link" id="slipAll">PDF 모두 받기</button>' : ''}</div>
     ${show.map(t => `<div class="slr"><span class="sld">${t.date.slice(2, 4)}.${t.date.slice(5, 7)}.${t.date.slice(8)}</span>
-      <span class="slj">${esc(t.pay.job || t.cat)}<span class="small"> ${r2(ordHrs(t.pay) + (t.pay.ot || 0))}h · 세전 ${money(t.pay.gross ?? 0)}</span></span>
+      <span class="slj">${esc(jobName(t))}<span class="small"> ${r2(ordHrs(t.pay) + (t.pay.ot || 0))}h · 세전 ${money(t.pay.gross ?? 0)}</span></span>
       <b class="num">${money(t.amount)}</b>
       ${t.pay.file ? `<button class="chip" data-slipdl="${esc(t.id)}">PDF</button>` : '<span class="small" style="text-align:center">PDF 없음</span>'}</div>`).join('')}
     ${!all && ss.length > 6 ? `<button class="link" id="slipMore" style="margin-top:6px">전체 ${ss.length}장 보기</button>` : ''}</div>`;
@@ -836,6 +839,21 @@ function leaveHistory(j) {
   }
   return rows.reverse();
 }
+/** Super 쌓인 내역 (지급일별) */
+function superHistHTML() {
+  const f = S.settings.superFund || {}, from = f.date || '0000';
+  const ts = S.tx.filter(t => t.pay && t.date > from).sort((a, b) => a.date.localeCompare(b.date));
+  if (!ts.length && !f.date) return '';
+  let cum = f.date ? (f.balance || 0) : 0;
+  const rows = ts.map(t => { const p = t.pay, sup = p.supAmt ?? payCalc(p).sup, ote = p.gross != null ? p.gross - (p.ot || 0) * p.rate * (p.otL || 1.5) : (p.ord + (p.sat || 0) * p.satL + (p.sun || 0) * p.sunL) * p.rate; cum += sup;
+    return { d: t.date, job: jobName(t), ote, sup, cum, real: p.supAmt != null }; }).reverse();
+  const fd = d => `${d.slice(2, 4)}.${d.slice(5, 7)}.${d.slice(8)}`;
+  return `<div class="card"><div class="wh"><b>Super 쌓인 내역</b><span class="small">초과근무 뺀 급여 × Super % · <span class="tag">예상</span>은 근무시간으로 계산</span></div>
+    <table class="plain st lvh"><thead><tr><th>지급일</th><th class="nx">직장</th><th class="inc">대상 급여</th><th>Super +</th><th>누적</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><th>${fd(r.d)}${r.real ? '' : ' <span class="tag">예상</span>'}</th><td class="nx">${esc(r.job)}</td><td class="inc">${money(r.ote)}</td><td>+${money(r.sup)}</td><td><b>${money(r.cum)}</b></td></tr>`).join('')}
+    ${f.date ? `<tr class="dim"><th>${fd(f.date)}</th><td class="nx">${esc(f.name || '펀드')}</td><td class="inc"></td><td>펀드 잔액</td><td><b>${money(f.balance || 0)}</b></td></tr>` : ''}
+    </tbody></table></div>`;
+}
 function renderSuper() {
   const jobs = getJobs(), su = superOf(), perm = jobs.filter(j => j.empType === 'perm'), L = perm.map(j => ({ j, ...leaveOf(j) }));
   const lv = { net: L.reduce((a, x) => a + x.net, 0), gross: L.reduce((a, x) => a + x.gross, 0), annual: L.reduce((a, x) => a + x.annual, 0), personal: L.reduce((a, x) => a + x.personal, 0) };
@@ -858,12 +876,12 @@ function renderSuper() {
       </tbody></table></div>
     ${perm.map(j => { const hs = leaveHistory(j); if (!hs.length) return '';
       const f = v => v == null ? '—' : (Math.round(v * 100) / 100).toFixed(2);
-      return `<details class="card more lvd"><summary>${esc(j.name)} · Leave 쌓인 내역 <span class="small">${hs.filter(r => !r.used).length}회</span></summary>
-      <p class="small" style="margin:8px 0 4px">잔액(시간) · <span class="tag">예상</span>은 근무시간으로 계산</p>
+      return `<div class="card"><div class="wh"><b>${esc(j.name)} · Leave 쌓인 내역</b><span class="small">시간 · <span class="tag">예상</span>은 근무시간으로 계산</span></div>
       <table class="plain st lvh"><thead><tr><th>지급일</th><th class="nx">근무</th><th class="inc">Annual +</th><th>Annual</th><th class="inc">Personal +</th><th>Personal</th></tr></thead><tbody>
       ${hs.map(r => r.used ? `<tr class="dim"><th>${r.d.slice(5).replace('-', '/')}</th><td class="nx"></td><td colspan="4">${r.used.type === 'annual' ? 'Annual' : 'Personal'} ${r.used.hrs}시간 사용</td></tr>`
         : `<tr><th>${r.d.slice(5).replace('-', '/')}${r.real ? '' : ' <span class="tag">예상</span>'}</th><td class="nx">${r2(r.hrs)}h</td><td class="inc">${r.a == null ? '—' : '+' + f(r.a)}</td><td><b>${f(r.A)}</b></td><td class="inc">${r.p == null ? '—' : '+' + f(r.p)}</td><td><b>${f(r.P)}</b></td></tr>`).join('')}
-      </tbody></table></details>`; }).join('')}
+      </tbody></table></div>`; }).join('')}
+    ${superHistHTML()}
     <p class="small" style="padding:0 4px">Annual은 일한 정규 시간(초과근무 제외)의 1/13, Personal은 1/26씩 쌓여요. 환급금 = Annual 시간 × 시급 × (1 + loading) − PAYG. 실제 금액은 Award·계약·세금에 따라 달라질 수 있어요.</p>
   </div>`;
   $('#supEdit').onclick = superDialog;
