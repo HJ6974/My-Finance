@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v31';
+const APP_VERSION = 'v33';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -957,10 +957,19 @@ function renderIncome() {
       <div class="stat"><div class="label">AU</div><div class="v num">${money0(au)}</div></div>
       <div class="stat"><div class="label">KR</div><div class="v num">${money0(kr)}</div></div>
     </div>
-    <div class="two-col"><div class="card"><div class="h2">주급 계산 <span class="label num">시급 ${money(p.rate)}</span></div>
+    <div class="two-col"><div class="card">
+      <div class="h2">직장별 <span class="label">이 달 받은 금액 · 다음 페이일</span></div>
+        ${jobs.map(j => { const o = perJob.find(x => x.j.id === j.id), nx = payDate(j, 1);
+          return `<div class="set-row"><span><b>${esc(j.name)}</b> <span class="small">${money(j.rate)}/h · ${j.freq ? FREQ_N[j.freq] : '페이일 미설정'}</span><br>
+            <span class="small">${o ? `${o.n}회 · ${r2(o.hrs)}시간` : '이 달 기록 없음'}${nx ? ` · 다음 ${+nx.slice(5, 7)}/${+nx.slice(8)} (${WD[parseD(nx).getDay()]}) <b class="due">${dday(nx)}</b>` : ''}</span></span>
+            <span class="num"><b>${money(o?.net || 0)}</b></span></div>`; }).join('')}
+        <div style="height:14px"></div>
+      <div class="h2">이 달 수입</div>${list.length ? list.map(t => itemHTML(t).replace('<b>', `<b>${+t.date.slice(8)}일 · `)).join('') : '<div class="empty">수입 기록이 없어요. + 버튼 → 수입으로 송금 등 추가</div>'}</div>
+    <div>${slipsListHTML(S.slipAll)}</div></div>
+    <div class="card"><div class="h2">수입 등록</div>
       <button class="primary slipbtn" id="slipUp">페이슬립 PDF 올리기 <span class="small">여러 장 한 번에 · 수입·Super·Leave 자동 반영</span></button>
       <input type="file" id="slipFile" accept="application/pdf,.pdf" multiple hidden>
-      <div class="small" style="margin:10px 0 6px">또는 시간으로 직접 계산</div>
+      <div class="small" style="margin:14px 0 6px">페이슬립이 없으면 시간으로 계산 · 시급 ${money(p.rate)}</div>
       <div class="filters" style="flex-wrap:wrap">${jobs.map(j => `<button class="chip ${j.id === p.id ? 'on' : ''}" data-job="${esc(j.id)}">${esc(j.name)}</button>`).join('')}<button class="chip" id="addJobGo">+ 직장</button></div>
       <div class="form-grid">
         <label style="grid-column:1/-1">지급일<input type="date" id="pDate" value="${payDraft.date}"></label>
@@ -976,22 +985,14 @@ function renderIncome() {
       <button class="btn primary" id="pSave">${esc(p.name)} 실수령액 저장</button>
       <div class="small" style="margin-top:8px">직장마다 시급·가산율·PAYG·Super를 따로 설정할 수 있어요 (설정 → 직장).</div>
     </div>
-    <div class="card">
-      <div class="h2">직장별 <span class="label">이 달 받은 금액 · 다음 페이일</span></div>
-        ${jobs.map(j => { const o = perJob.find(x => x.j.id === j.id), nx = payDate(j, 1);
-          return `<div class="set-row"><span><b>${esc(j.name)}</b> <span class="small">${money(j.rate)}/h · ${j.freq ? FREQ_N[j.freq] : '페이일 미설정'}</span><br>
-            <span class="small">${o ? `${o.n}회 · ${r2(o.hrs)}시간` : '이 달 기록 없음'}${nx ? ` · 다음 ${+nx.slice(5, 7)}/${+nx.slice(8)} (${WD[parseD(nx).getDay()]}) <b class="due">${dday(nx)}</b>` : ''}</span></span>
-            <span class="num"><b>${money(o?.net || 0)}</b></span></div>`; }).join('')}
-        <div style="height:14px"></div>
-      <div class="h2">이 달 수입</div>${list.length ? list.map(t => itemHTML(t).replace('<b>', `<b>${+t.date.slice(8)}일 · `)).join('') : '<div class="empty">수입 기록이 없어요. + 버튼 → 수입으로 송금 등 추가</div>'}</div></div>
-    ${slipsListHTML(S.slipAll)}`;
+`;
   const ids = { ord: '#pOrd', sat: '#pSat', sun: '#pSun', ot: '#pOt' };
   const upd = () => {
     if (payDraft.date !== $('#pDate').value) payDraft.dateTouched = true;
     payDraft.date = $('#pDate').value; Object.entries(ids).forEach(([k, s]) => payDraft[k] = $(s).value);
     const h = Object.fromEntries(Object.keys(ids).map(k => [k, parseFloat(payDraft[k]) || 0]));
-    payDraft.payg = $('#pPayg').value; payDraft.sup = $('#pSup').value;
-    const pg = (parseFloat(payDraft.payg) || 0) / 100, sp = payDraft.sup === '' ? p.super : (parseFloat(payDraft.sup) || 0) / 100;
+    const pgv = $('#pPayg').value, spv = $('#pSup').value;
+    const pg = (parseFloat(pgv) || 0) / 100, sp = spv === '' ? p.super : (parseFloat(spv) || 0) / 100;
     const c = payCalc({ ...p, ...h, payg: pg, super: sp });
     $('#pCalc').innerHTML = `<span class="k">Gross</span><span class="v num">${money(c.gross)}</span>
       <span class="k">PAYG (${r2(pg * 100)}%)</span><span class="v num">−${money(c.tax)}</span>
@@ -1000,6 +1001,7 @@ function renderIncome() {
     return { h, c, pg, sp };
   };
   view.querySelectorAll('input').forEach(i => i.oninput = upd); upd();
+  $('#pPayg').addEventListener('input', () => payDraft.payg = $('#pPayg').value); $('#pSup').addEventListener('input', () => payDraft.sup = $('#pSup').value);
   view.querySelectorAll('[data-job]').forEach(b => b.onclick = () => { payDraft.jobId = b.dataset.job; delete payDraft.payg; delete payDraft.sup; renderIncome(); });
   $('#pLast') && ($('#pLast').onclick = () => { const l = lastSlip(p.id).pay; Object.assign(payDraft, { ord: l.ord || '', sat: l.sat || '', sun: l.sun || '', ot: l.ot || '' }); renderIncome(); });
   $('#addJobGo').onclick = () => { S.tab = 'settings'; S.focusJobs = true; render(); };

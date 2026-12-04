@@ -624,3 +624,4 @@ button.sbig{cursor:pointer} button.sbig:hover{border-color:var(--sub)}
 @media (max-width:959px){.supv .lvh .nx{display:none} .supv .lvh{font-size:12px}}
 @media (max-width:959px){.supv .lvh .inc{display:none} .supv .card{overflow-x:auto}}
 .lv2{display:flex;gap:28px;margin:4px 0 6px}.lv2 div{display:flex;flex-direction:column}.lv2 span{font-size:13px;color:var(--sub)}.lv2 b{font-size:30px;font-weight:700;letter-spacing:-.5px}.lv2 small{font-size:14px;font-weight:500;color:var(--sub);margin-left:3px}
+#view > .slipbtn{margin-bottom:12px}
