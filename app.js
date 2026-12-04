@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v28';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -845,9 +845,10 @@ function renderSuper() {
       <button class="card sbig" id="supEdit"><div class="bl">Super 예상 잔액</div><div class="lbig num">${money(su.bal)}</div>
         <div class="small">${su.f.date ? `펀드 ${money(su.f.balance || 0)} (${fd(su.f.date)}) + 이후 적립 ${money(su.add)}` : `적립 합계 ${money(su.add)} · 펀드 잔액을 넣어 주세요`}</div>
         <div class="sline"><span>출국 시 받을 돈 (DASP, 세금 ${su.tax * 100}%)</span><b class="num">${money(su.dasp)}</b></div></button>
-      <div class="card sbig"><div class="bl">Leave 예상 환급금 (세후)</div><div class="lbig num">${money(lv.net)}</div>
-        <div class="small">${perm.length ? `Annual ${r2(lv.annual)}시간 · 세전 ${money(lv.gross)}` : 'Leave가 쌓이는 직장을 아래에서 골라 주세요'}</div>
-        <div class="sline"><span>Personal(병가) ${r2(lv.personal)}시간</span><span class="small">퇴사 시 지급 안 됨</span></div></div>
+      <div class="card sbig"><div class="bl">쓸 수 있는 Leave</div>
+        <div class="lv2"><div><span>Annual</span><b class="num">${r2(lv.annual)}<small>시간</small></b></div><div><span>Sick (Personal)</span><b class="num">${r2(lv.personal)}<small>시간</small></b></div></div>
+        <div class="small">${perm.length ? '쓴 휴가는 아래 직장을 눌러 기록하면 빠져요' : '페이슬립을 올리거나, 아래에서 Leave가 쌓이는 직장을 골라 주세요'}</div>
+        <div class="sline"><span>퇴사 시 예상 환급금 (Annual, 세후)</span><b class="num">${money(lv.net)}</b></div></div>
     </div>
     <div class="card"><div class="wh"><b>직장별</b><span class="small">누르면 고용형태·페이슬립 잔액·쓴 휴가를 고칠 수 있어요</span></div>
       <table class="plain st jt"><thead><tr><th>직장</th><th class="nx">형태</th><th>Annual</th><th>Personal</th><th>환급금 (세후)</th></tr></thead><tbody>
