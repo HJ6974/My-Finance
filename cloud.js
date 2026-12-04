@@ -3,6 +3,7 @@
  * Firestore 구조
  *   users/{uid}                 { meta: { v, salt, iter, check }, s: <암호화된 설정> }
  *   users/{uid}/months/{YYYY-MM} { t: { <기록id>: <암호화된 기록> } }
+ *   users/{uid}/files/{해시}      { d: <암호화된 파일(페이슬립 PDF 등)> } — 필요할 때만 읽음
  *
  * - 모든 기록·설정은 브라우저에서 AES-GCM(256)으로 암호화한 뒤 올라감.
  *   키는 사용자의 '장부 비밀번호'에서 PBKDF2-SHA256(600,000회)로 만듦 → 관리자도 내용을 볼 수 없음.
@@ -87,6 +88,11 @@ export class FireStore {
   _stop() { this.unsubs?.forEach(u => u()); this.unsubs = []; }
   _userRef() { return this.F.doc(this.db, 'users', this.uid); }
   _monthRef(ym) { return this.F.doc(this.db, 'users', this.uid, 'months', ym); }
+  async _fileRef(id, salt) { return this.F.doc(this.db, 'users', this.uid, 'files', await this._fk('file:' + id, salt)); }
+  /** 파일 저장: f = { name, type, data(base64) } */
+  async saveFile(id, f) { await this.F.setDoc(await this._fileRef(id), { d: await seal(this.key, { id, ...f }) }); }
+  async getFile(id) { const s = await this.F.getDoc(await this._fileRef(id)); return s.exists() ? open(this.key, s.data().d) : null; }
+  async deleteFile(id) { await this._write([['delete', await this._fileRef(id)]]); }
 
   /** 장부 비밀번호로 키를 준비. 성공하면 true */
   async _unlock() {
@@ -204,14 +210,14 @@ export class FireStore {
   async deleteTx(id) { const ym = this.idMonth?.get(id); if (ym) await this._write([['delField', this._monthRef(ym), await this._fk(id)]]); }
   async saveSettings(s) { await this.F.setDoc(this._userRef(), { s: await seal(this.key, s) }, { merge: true }); }
   async wipe() {
-    const snap = await this.F.getDocs(this.F.collection(this._userRef(), 'months'));
-    await this._write(snap.docs.map(d => ['delete', d.ref]));
+    const snap = await this.F.getDocs(this.F.collection(this._userRef(), 'months')), fs = await this.F.getDocs(this.F.collection(this._userRef(), 'files'));
+    await this._write([...snap.docs, ...fs.docs].map(d => ['delete', d.ref]));
     await this.saveSettings(structuredClone(this.h.defaults));
   }
   /** 비밀번호를 잊었을 때: 모든 데이터를 지우고 처음부터 */
   async resetAll() {
-    const snap = await this.F.getDocs(this.F.collection(this._userRef(), 'months'));
-    await this._write([...snap.docs.map(d => ['delete', d.ref]), ['delete', this._userRef()]]);
+    const snap = await this.F.getDocs(this.F.collection(this._userRef(), 'months')), fs = await this.F.getDocs(this.F.collection(this._userRef(), 'files'));
+    await this._write([...[...snap.docs, ...fs.docs].map(d => ['delete', d.ref]), ['delete', this._userRef()]]);
     await this.keyStore.del(this.uid); this.key = null; this.meta = null;
   }
   /** 장부 비밀번호 설정/변경(암호화 켜기 포함): 새 키로 전부 다시 저장. newPass가 null이면 암호화 끄기 */
@@ -222,6 +228,9 @@ export class FireStore {
     const byMonth = {};
     for (const t of this.tx || []) (byMonth[t.date.slice(0, 7)] ||= {})[await this._fk(t.id, salt)] = await seal(key, t);
     const ops = Object.entries(byMonth).map(([ym, t]) => ['set', this._monthRef(ym), { t }]);
+    // 파일도 새 키로 다시 저장 (문서 이름도 새 salt 기준)
+    const fsnap = await this.F.getDocs(this.F.collection(this._userRef(), 'files'));
+    for (const d of fsnap.docs) { try { const f = await open(this.key, d.data().d); ops.push(['delete', d.ref], ['set', await this._fileRef(f.id, salt), { d: await seal(key, f) }]); } catch { /* 풀 수 없는 파일은 그대로 */ } }
     ops.push(['set', this._userRef(), { meta, s: await seal(key, currentSettings) }]);
     this.meta = meta; this.key = key; this.encrypted = !!newPass; // 내 스냅샷이 '비밀번호 바뀜'으로 오인하지 않게 먼저 교체
     await this._write(ops);
