@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v36';
+const APP_VERSION = 'v37';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -1147,7 +1147,10 @@ function renderSettings() {
   const v = id => $(id).value;
   $('#rFreq').onchange = () => {
     const w = v('#rFreq') === 'weekly';
-    if (v('#rFreq') === 'fortnightly') { $('#rWhenL').innerHTML = `다음 날짜<input type="date" id="rWhen" value="${todayStr()}">`; return; }
+    if (v('#rFreq') === 'fortnightly') {
+      $('#rWhenL').innerHTML = `다음 날짜<input type="date" id="rWhen" value="${todayStr()}"><span class="small" id="rWhenP"></span>`;
+      const pv = () => { const x = v('#rWhen'); $('#rWhenP').textContent = x ? `→ ${x.slice(0, 4)}년 ${+x.slice(5, 7)}월 ${+x.slice(8)}일 (${WD[parseD(x).getDay()]})부터 2주마다` : ''; };
+      $('#rWhen').oninput = pv; $('#rWhen').onchange = pv; pv(); return; }
     $('#rWhenL').innerHTML = w ? `요일<select id="rWhen">${dowN.map((d, i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>${d}요일</option>`).join('')}</select>`
       : `날짜<select id="rWhen">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}일</option>`).join('')}</select>`;
   };
@@ -1155,11 +1158,11 @@ function renderSettings() {
     const amt = evalAmt(v('#rAmt')); if (!amt) return toast('금액을 입력하세요');
     const freq = v('#rFreq'), when = +v('#rWhen'), t = parseD(todayStr());
     let next;
-    if (freq === 'fortnightly') { next = v('#rWhen'); if (!next) return toast('다음 날짜를 골라 주세요'); if (next < todayStr()) { let d = next; while (d < todayStr()) d = nextDate({ freq }, d); next = d; } }
+    if (freq === 'fortnightly') { next = v('#rWhen'); if (!next || next < '2000') return toast('다음 날짜를 확인해 주세요'); if (next < todayStr()) { let d = next; while (d < todayStr()) d = nextDate({ freq }, d); next = d; } }
     else if (freq === 'weekly') { const d = new Date(t); d.setDate(d.getDate() + ((when - d.getDay() + 7) % 7)); next = dstr(d); }
     else { const dim = daysInMonth(ym(todayStr())); let d = new Date(t.getFullYear(), t.getMonth(), Math.min(when, dim)); if (d < t) { d = new Date(t.getFullYear(), t.getMonth() + 1, 1); d.setDate(Math.min(when, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } next = dstr(d); }
     const r = { id: uid(), cat: v('#rCat'), amount: amt, memo: v('#rMemo').trim(), freq, next, ...(freq === 'weekly' ? { dow: when } : freq === 'fortnightly' ? { dow: parseD(next).getDay() } : { dom: when }) };
-    await store.saveSettings({ ...S.settings, recurring: [...(S.settings.recurring || []), r] }); toast('추가됨 · 다음 등록일 ' + next);
+    await store.saveSettings({ ...S.settings, recurring: [...(S.settings.recurring || []), r] }); toast(`추가됨 · 다음 등록일 ${+next.slice(5, 7)}월 ${+next.slice(8)}일 (${WD[parseD(next).getDay()]})`, 4000);
   };
   view.querySelectorAll('[data-delrec]').forEach(b => b.onclick = async () => {
     if (!confirm('이 반복 고정비를 삭제할까요? (이미 등록된 내역은 남아요)')) return;
