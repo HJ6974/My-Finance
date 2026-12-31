@@ -49,6 +49,7 @@
     <div class="seg" id="kindSeg">
       <button data-kind="expense" class="on">지출</button>
       <button data-kind="fixed">고정비</button>
+      <button data-kind="special">특별</button>
       <button data-kind="income">수입</button>
     </div>
     <div id="favBox"></div>
@@ -58,6 +59,7 @@
     </div>
     <div class="amt-sum" id="amtSum">&nbsp;</div>
     <div class="chips" id="catChips"></div>
+    <div id="tripRow" class="trip-row" hidden><input id="trip" list="tripList2" placeholder="여행 이름 (예: 12월 멜버른 여행)" autocomplete="off"><datalist id="tripList2"></datalist><span class="small">특별 지출은 생활비 통계에서 빠지고, 총지출·저축엔 들어가요</span></div>
     <div class="row2">
       <input id="date" type="date">
       <input id="memo" placeholder="메모 (선택)">

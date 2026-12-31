@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v33';
+const APP_VERSION = 'v35';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -141,9 +141,9 @@ function upcomingFixed(month) {
 /* ───────────── calculations ───────────── */
 function monthTx(month) { return S.tx.filter(t => ym(t.date) === month && t.kind !== 'loan'); }
 function sums(list) {
-  const o = { expense: 0, fixed: 0, income: 0, byCat: {} };
-  for (const t of list) { o[t.kind] += t.amount; if (t.kind !== 'income') o.byCat[t.cat] = (o.byCat[t.cat] || 0) + t.amount; }
-  o.spend = o.expense + o.fixed; return o;
+  const o = { expense: 0, fixed: 0, special: 0, income: 0, byCat: {} };
+  for (const t of list) { o[t.kind] = (o[t.kind] || 0) + t.amount; if (t.kind === 'expense' || t.kind === 'fixed') o.byCat[t.cat] = (o.byCat[t.cat] || 0) + t.amount; }
+  o.spend = o.expense + o.fixed + o.special; return o; // 특별 지출(여행 등)은 생활비 통계엔 빼고 총지출·저축엔 넣음
 }
 function balanceThrough(dateStr) {
   const s = S.settings; let b = +s.startBalance || 0;
@@ -180,7 +180,7 @@ function renderHome() {
     paceLine = Math.abs(d) < 5 ? '생활비는 평소 이맘때와 비슷해요' : `생활비가 평소 이맘때보다 <b class="${d > 0 ? 'neg' : 'pos'}">${money(Math.abs(d))} ${d > 0 ? '많아요' : '적어요'}</b>`; } }
   const big = `<div class="big3">
     <div class="bcard"><div class="bl">${+m.slice(5)}월에 쓴 돈</div><div class="bv num">${money(s.spend)}</div>
-      <div class="bs">생활비 <b>${money(s.expense)}</b> + 고정비 <b>${money(s.fixed)}</b></div>${paceLine ? `<div class="bs">${paceLine}</div>` : ''}</div>
+      <div class="bs">생활비 <b>${money(s.expense)}</b> + 고정비 <b>${money(s.fixed)}</b>${s.special ? ` + 특별 <b>${money(s.special)}</b>` : ''}</div>${paceLine ? `<div class="bs">${paceLine}</div>` : ''}</div>
     <div class="bcard hl"><div class="bl">${m < curM ? '월말에 남은 돈' : '남은 돈 (Budget)'}</div><div class="bv num ${budget < 0 ? 'neg' : ''}">${money(budget)}</div>
       <div class="bs">월초 ${money(opening)} + 수입 − 쓴 돈</div>${free ? `<button class="bs link-ish" id="freeTile">앞으로 나갈 고정비 빼면 <b>${money(free.value)}</b> ⓘ</button>` : ''}</div>
     <div class="bcard"><div class="bl">수입</div><div class="bv num">${money(s.income)}</div>
@@ -197,17 +197,53 @@ function renderHome() {
   const days = Object.entries(byDay);
   const shown = S.homeAll ? days : days.slice(0, 7);
   const listHTML = days.length ? `<table class="plain">${shown.map(([d, ts]) => `<tr class="dh"><th colspan="3">${+d.slice(5, 7)}/${+d.slice(8)} (${WD[parseD(d).getDay()]})</th><th class="r num">${money(ts.reduce((a, t) => a + t.amount, 0))}</th></tr>
-      ${ts.map(t => `<tr class="lr" data-id="${esc(t.id)}"><td></td><td>${esc(catLabel(t))}${t.kind === 'fixed' ? ' <span class="tag">고정</span>' : ''}</td><td class="muted">${esc(t.memo || '')}</td><td class="r num">${money(t.amount)}</td></tr>`).join('')}`).join('')}</table>
+      ${ts.map(t => `<tr class="lr" data-id="${esc(t.id)}"><td></td><td>${esc(catLabel(t))}${t.kind === 'fixed' ? ' <span class="tag">고정</span>' : t.kind === 'special' ? ` <span class="tag sp">${esc(tripOf(t))}</span>` : ''}</td><td class="muted">${esc(t.memo || '')}</td><td class="r num">${money(t.amount)}</td></tr>`).join('')}`).join('')}</table>
       ${days.length > 7 ? `<button class="link" id="moreDays" style="margin-top:8px">${S.homeAll ? '접기' : `나머지 ${days.length - 7}일 더 보기`}</button>` : ''}` : '<div class="empty">이 달 지출 기록이 없어요</div>';
   view.innerHTML = `<div class="home3">${big}
     <div class="w2">${where('생활비 · 어디에 썼나', byCat('expense'), s.expense, 'var(--accent)')}${where('고정비', byCat('fixed'), s.fixed, '#8b8f97')}</div>
+    ${s.special ? (() => { const o = {}; for (const t of list) if (t.kind === 'special') o[tripOf(t)] = (o[tripOf(t)] || 0) + t.amount;
+      return `<div class="card wcard"><div class="wh"><b>특별 지출 <span class="small">생활비 통계엔 안 들어가요</span></b><b class="num">${money(s.special)}</b></div>
+        ${Object.entries(o).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<button class="wrow trow" data-trip="${esc(n)}"><span class="wn">${esc(n)}</span><span class="wb"><i style="width:${v / s.special * 100}%;background:#c08a3e"></i></span><span class="wv num">${money(v)}</span><span class="wp small">내역</span></button>`).join('')}</div>`; })() : ''}
     <div class="card"><div class="wh"><b>${+m.slice(5)}월 쓴 목록</b><span class="small">눌러서 수정</span></div>${listHTML}</div></div>`;
   view.querySelectorAll('tr.lr').forEach(r => r.onclick = () => openSheet(S.tx.find(t => t.id === r.dataset.id)));
+  view.querySelectorAll('[data-trip]').forEach(b => b.onclick = () => tripDetail(b.dataset.trip));
   $('#moreDays') && ($('#moreDays').onclick = () => { S.homeAll = !S.homeAll; renderHome(); });
   $('#freeTile') && ($('#freeTile').onclick = () => alertBox(freeExplain(free)));
 }
 
 /* ───── 페이스 · 실제 여유 돈 ───── */
+/* ───── 특별 지출 (여행 등) ───── */
+const SPECIAL_EXTRA = ['Flights', 'Accommodation', 'Activities', 'Shopping'];
+const tripOf = t => t.trip || '기타 특별 지출';
+const lastTrip = () => S.tx.filter(t => t.kind === 'special' && t.trip).sort((a, b) => (b.ts || 0) - (a.ts || 0))[0]?.trip || '';
+const tripNames = () => [...new Set(S.tx.filter(t => t.kind === 'special' && t.trip).sort((a, b) => b.date.localeCompare(a.date)).map(t => t.trip))];
+/** 여러 지출을 한 번에 특별 지출로 옮기기 (기간으로 고르고 하나씩 빼기 가능) */
+function moveToSpecialDialog() {
+  const today = todayStr(), m0 = S.month + '-01', m1 = S.month + '-' + pad(daysInMonth(S.month));
+  alertBox(`<h3>여행 지출 한 번에 옮기기</h3><p class="small" style="margin-bottom:10px">기간을 고르면 그동안의 생활비 지출이 나와요. 여행이 아닌 건 체크를 빼고 옮기면 돼요. 고정비는 그대로 둬요.</p>
+    <div class="form-grid"><label>시작<input type="date" id="mvA" value="${m0 > today ? today : m0}"></label><label>끝<input type="date" id="mvB" value="${m1 > today ? today : m1}"></label>
+    <label style="grid-column:1/-1">여행 이름<input id="mvN" list="tripList" value="${esc(lastTrip())}" placeholder="예: 12월 멜버른 여행"><datalist id="tripList">${tripNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label></div>
+    <div id="mvList" class="mvlist"></div>
+    <div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="ghost" id="mvX">닫기</button><button class="primary" id="mvGo">옮기기</button></div>`);
+  const box = $('#infoBox'); box.querySelector('.sheet-actions')?.remove();
+  const pick = () => S.tx.filter(t => t.kind === 'expense' && t.date >= $('#mvA').value && t.date <= $('#mvB').value).sort((a, b) => a.date.localeCompare(b.date));
+  const draw = () => { const xs = pick();
+    $('#mvList').innerHTML = xs.length ? `<label class="mvall"><input type="checkbox" id="mvAll" checked><span>전체 ${xs.length}건 · 고른 금액 <b class="num" id="mvSum"></b></span></label>` + xs.map(t => `<label class="mvr"><input type="checkbox" data-mv="${esc(t.id)}" checked><span class="num">${+t.date.slice(5, 7)}/${+t.date.slice(8)}</span><span>${esc(t.cat)}${t.memo ? ` <span class="small">${esc(t.memo)}</span>` : ''}</span><b class="num">${money(t.amount)}</b></label>`).join('') : '<p class="small">이 기간에 생활비 지출이 없어요</p>';
+    const sum = () => { const ids = [...box.querySelectorAll('[data-mv]:checked')].map(c => c.dataset.mv); $('#mvSum') && ($('#mvSum').textContent = money(xs.filter(t => ids.includes(t.id)).reduce((a, t) => a + t.amount, 0))); };
+    $('#mvAll') && ($('#mvAll').onchange = e => { box.querySelectorAll('[data-mv]').forEach(c => c.checked = e.target.checked); sum(); });
+    box.querySelectorAll('[data-mv]').forEach(c => c.onchange = sum); sum(); };
+  $('#mvA').onchange = draw; $('#mvB').onchange = draw; draw();
+  $('#mvX').onclick = () => box.hidden = true;
+  $('#mvGo').onclick = async () => {
+    const ids = [...box.querySelectorAll('[data-mv]:checked')].map(c => c.dataset.mv), name = $('#mvN').value.trim();
+    if (!ids.length) return toast('옮길 지출을 골라 주세요');
+    if (!name) return toast('여행 이름을 넣어 주세요');
+    const olds = S.tx.filter(t => ids.includes(t.id)).map(t => structuredClone(t));
+    box.hidden = true;
+    await store.saveMany(olds.map(t => ({ ...t, kind: 'special', trip: name })));
+    undoable(`${olds.length}건을 '${name}' 특별 지출로 옮김 · ${money(olds.reduce((a, t) => a + t.amount, 0))}`, () => store.saveMany(olds));
+  };
+}
 const varIn = (a, b) => S.tx.reduce((x, t) => x + (t.kind === 'expense' && t.date >= a && t.date <= b ? t.amount : 0), 0);
 const addDays = (d, k) => { const x = parseD(d); x.setDate(x.getDate() + k); return dstr(x); };
 const firstDate = () => S.tx.reduce((a, t) => t.date < a ? t.date : a, '9999');
@@ -258,6 +294,14 @@ function freeExplain(f) {
     <p class="p"><b>실제 여유 돈</b>은 Budget에서 아직 안 나갔지만 곧 나갈 반복 고정비를 뺀 값이에요.</p>
     <p class="p">${f.payday ? `다음 페이일 ${f.payday} 전날까지 자동 등록될 반복 고정비를 뺐어요.` : '직장 페이일이 설정되지 않아 이번 달 말까지 나갈 반복 고정비를 뺐어요. 설정 → 직장에서 페이 주기를 넣으면 다음 페이일 기준으로 바뀌어요.'} 반복 고정비로 등록하지 않은 지출(전기·가스 등)은 포함되지 않아요.</p>`;
 }
+/** 여행 하나의 전체 내역 (모든 달) */
+function tripDetail(name) {
+  const ts = S.tx.filter(t => t.kind === 'special' && tripOf(t) === name).sort((a, b) => a.date.localeCompare(b.date));
+  const tot = ts.reduce((a, t) => a + t.amount, 0), by = {}; ts.forEach(t => by[t.cat] = (by[t.cat] || 0) + t.amount);
+  alertBox(`<h3>${esc(name)} · ${money(tot)}</h3><p class="small" style="margin-bottom:8px">${ts.length ? `${+ts[0].date.slice(5, 7)}/${+ts[0].date.slice(8)} ~ ${+ts.at(-1).date.slice(5, 7)}/${+ts.at(-1).date.slice(8)} · ${ts.length}건 · ` : ''}${Object.entries(by).sort((a, b) => b[1] - a[1]).map(([c, v]) => `${esc(c)} ${money(v)}`).join(' · ')}</p>
+    <div class="pop-list">${ts.map(t => itemHTML(t).replace('<b>', `<b>${+t.date.slice(5, 7)}/${+t.date.slice(8)} · `)).join('')}</div>`);
+  const box = $('#infoBox'); box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { box.hidden = true; openSheet(S.tx.find(t => t.id === b.dataset.id)); });
+}
 function alertBox(html) {
   let d = $('#infoBox');
   if (!d) { d = document.createElement('div'); d.id = 'infoBox'; d.className = 'sheet'; document.body.appendChild(d); }
@@ -299,7 +343,7 @@ function tableHTML(list, showDate = true) {
     return `<tr class="item-row" data-id="${esc(t.id)}">${showDate ? `<td class="num muted">${+t.date.slice(5, 7)}/${+t.date.slice(8)} (${WD[parseD(t.date).getDay()]})</td>` : ''}
       <td><span class="dot" style="background:${inc ? 'var(--good)' : colorOf(t.cat)}"></span>${esc(catLabel(t))}</td>
       <td class="muted">${esc([t.memo, t.expr ? t.expr : '', t.pay ? `${t.pay.ord + t.pay.sat + t.pay.sun + t.pay.ot}시간` : ''].filter(Boolean).join(' · '))}</td>
-      <td><span class="tag">${inc ? (t.src || '수입') : t.kind === 'fixed' ? (t.auto ? '고정·자동' : '고정비') : '지출'}</span></td>
+      <td><span class="tag">${inc ? (t.src || '수입') : t.kind === 'fixed' ? (t.auto ? '고정·자동' : '고정비') : t.kind === 'special' ? '특별 · ' + esc(tripOf(t)) : '지출'}</span></td>
       <td class="r num ${inc ? 'pos' : ''}"><b>${inc ? '+' : ''}${money(t.amount)}</b></td></tr>`;
   }).join('')}</tbody></table>`;
 }
@@ -310,11 +354,11 @@ function quickHTML() {
   const cats = catsFor(QK.kind); if (!cats.includes(QK.cat)) QK.cat = cats[0];
   const d = QK.date && ym(QK.date) === S.month ? QK.date : (S.month === ym(todayStr()) ? todayStr() : S.month + '-01');
   return `<form class="card quick a-quick" id="quick" autocomplete="off">
-    <div class="seg small-seg">${[['expense', '지출'], ['fixed', '고정비'], ['income', '수입']].map(([k, n]) => `<button type="button" data-qk="${k}" class="${QK.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <div class="seg small-seg">${[['expense', '지출'], ['fixed', '고정비'], ['special', '특별'], ['income', '수입']].map(([k, n]) => `<button type="button" data-qk="${k}" class="${QK.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
     <div class="q-amt"><span>$</span><input id="qAmt" placeholder="금액 (12.3+4.5 가능)"><em id="qSum"></em></div>
     <select id="qCat">${cats.map(c => `<option ${c === QK.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <input id="qDate" type="date" value="${d}">
-    <input id="qMemo" placeholder="메모 (선택)">
+    ${QK.kind === 'special' ? `<input id="qMemo" list="qTrips" placeholder="여행 이름" value="${esc(lastTrip())}"><datalist id="qTrips">${tripNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist>` : '<input id="qMemo" placeholder="메모 (선택)">'}
     <button class="primary" type="submit">추가 <kbd>Enter</kbd></button>
     ${QK.kind === 'expense' ? favHTML() : ''}
   </form>`;
@@ -335,6 +379,7 @@ function bindQuick() {
     const t = { id: uid(), ts: Date.now(), date, kind: QK.kind, amount: amt, memo };
     if (/\+|.-/.test(raw.replace(/\s/g, ''))) t.expr = raw.replace(/\s/g, '');
     if (QK.kind === 'income') { t.src = cat; t.cat = cat === 'KR' ? 'KR 송금' : 'AU 수입'; } else t.cat = cat;
+    if (QK.kind === 'special') { t.trip = memo || '기타 특별 지출'; t.memo = ''; }
     document.activeElement?.blur();
     await store.saveTx(t);
     render();
@@ -345,7 +390,7 @@ function bindQuick() {
 
 function itemHTML(t) {
   const isInc = t.kind === 'income';
-  const sub = [t.memo, t.kind === 'fixed' ? '고정비' : '', t.auto ? '자동' : '', t.pay ? `${t.pay.ord + t.pay.sat + t.pay.sun + t.pay.ot}시간` : ''].filter(Boolean).join(' · ');
+  const sub = [t.memo, t.kind === 'fixed' ? '고정비' : '', t.kind === 'special' ? '특별 · ' + tripOf(t) : '', t.auto ? '자동' : '', t.pay ? `${t.pay.ord + t.pay.sat + t.pay.sun + t.pay.ot}시간` : ''].filter(Boolean).join(' · ');
   return `<button class="item" data-id="${esc(t.id)}"><span class="dot" style="background:${isInc ? 'var(--good)' : colorOf(t.cat)}"></span>
     <span class="c"><b>${esc(catLabel(t))}</b>${isInc && t.src ? `<span class="tag" style="display:inline">${esc(t.src)}</span>` : ''}${sub ? `<span>${esc(sub)}</span>` : ''}</span>
     <span class="a num ${isInc ? 'pos' : ''}">${isInc ? '+' : ''}${money(t.amount)}</span></button>`;
@@ -354,7 +399,7 @@ function bindItems() { view.querySelectorAll('[data-id]').forEach(b => b.onclick
 
 function calHTML(m, list) {
   const dim = daysInMonth(m), first = parseD(m + '-01').getDay(), today = todayStr();
-  const by = {}; for (const t of list) { const o = by[t.date] ||= { v: 0, f: 0, i: 0 }; if (t.kind === 'expense') o.v += t.amount; else if (t.kind === 'fixed') o.f += t.amount; else o.i += t.amount; }
+  const by = {}; for (const t of list) { const o = by[t.date] ||= { v: 0, f: 0, i: 0 }; if (t.kind === 'expense') o.v += t.amount; else if (t.kind === 'fixed') o.f += t.amount; else if (t.kind === 'income') o.i += t.amount; }
   const max = Math.max(1, ...Object.values(by).map(o => o.v));
   const cells = [];
   for (let i = 0; i < first; i++) cells.push('<span class="cd empty-cd"></span>');
@@ -381,11 +426,13 @@ function renderSheet() {
   const pct = (a, b) => { if (!b) return '—'; const x = Math.round(a / b * 100); return (x < 0 ? '−' : '') + Math.abs(x) + '%'; };
   const tot = c => list.filter(t => t.kind === 'expense' && t.cat === c).reduce((a, t) => a + t.amount, 0);
   const ftot = c => list.filter(t => t.kind === 'fixed' && t.cat === c).reduce((a, t) => a + t.amount, 0);
+  const spDay = d => list.filter(t => t.kind === 'special' && t.date === d).reduce((a, t) => a + t.amount, 0), hasSp = s.special > 0;
   const rows = days.map(d => { const dt = parseD(d), dow = dt.getDay(), v = vcols.reduce((a, c) => a + get(d, 'expense', c), 0), f = fcols.reduce((a, c) => a + get(d, 'fixed', c), 0);
     return `<tr class="${d === today ? 'today' : ''} ${dow === 0 || dow === 6 ? 'we' : ''}"><th class="dcol">${dt.getDate()} <span>${WD[dow]}</span></th>
       ${vcols.map(c => `<td class="c" data-cell="${d}|expense|${esc(c)}">${f2(get(d, 'expense', c))}</td>`).join('')}<td class="sum">${f2(v)}</td>
-      <td class="gap"></td>${fcols.map(c => `<td class="c" data-cell="${d}|fixed|${esc(c)}">${f2(get(d, 'fixed', c))}</td>`).join('')}<td class="sum">${f2(f)}</td></tr>`; }).join('');
-  const strip = [['월초', opening], ['수입', s.income], ['생활비', s.expense], ['고정비', s.fixed], [`저축 (${pct(saving, s.income)})`, saving], ['Budget', budget]];
+      <td class="gap"></td>${fcols.map(c => `<td class="c" data-cell="${d}|fixed|${esc(c)}">${f2(get(d, 'fixed', c))}</td>`).join('')}<td class="sum">${f2(f)}</td>
+      ${hasSp ? `<td class="gap"></td><td class="c spc" data-sp="${d}">${f2(spDay(d))}</td>` : ''}</tr>`; }).join('');
+  const strip = [['월초', opening], ['수입', s.income], ['생활비', s.expense], ['고정비', s.fixed], ...(s.special ? [['특별', s.special]] : []), [`저축 (${pct(saving, s.income)})`, saving], ['Budget', budget]];
   // 접어 두는 통계
   const pm = addMonths(m, -1), plist = monthTx(pm), isCur = m === ym(today), dEl = isCur ? parseD(today).getDate() : dim;
   const cut = isCur ? pm + '-' + pad(Math.min(dEl, daysInMonth(pm))) : pm + '-31';
@@ -395,18 +442,18 @@ function renderSheet() {
     return `<tr><th>${esc(c)}</th><td>${money(v)}</td><td>${n ? n + '회' : ''}</td><td>${n ? money(v / n) : ''}</td><td>${money(p)}</td><td class="${d > 0.005 ? 'neg' : d < -0.005 ? 'pos' : ''}">${Math.abs(d) < 0.005 ? '' : (d > 0 ? '+' : '−') + money(Math.abs(d)).replace('−', '')}</td></tr>`; }).join('');
   const months = Array.from({ length: 6 }, (_, i) => addMonths(m, i - 5)).filter(x => monthTx(x).length);
   const mRows = months.map(x => { const o = sums(monthTx(x)), sv = o.income - o.spend;
-    return `<tr class="${x === m ? 'cur' : ''}"><th>${+x.slice(5)}월</th><td>${money(o.income)}</td><td>${money(o.expense)}</td><td>${money(o.fixed)}</td><td class="${sv < 0 ? 'neg' : ''}">${money(sv)} (${pct(sv, o.income)})</td></tr>`; }).join('');
+    return `<tr class="${x === m ? 'cur' : ''}"><th>${+x.slice(5)}월</th><td>${money(o.income)}</td><td>${money(o.expense)}</td><td>${money(o.fixed)}</td><td>${o.special ? money(o.special) : ''}</td><td class="${sv < 0 ? 'neg' : ''}">${money(sv)} (${pct(sv, o.income)})</td></tr>`; }).join('');
   view.innerHTML = `<div class="sheet3">
-    <div class="strip">${strip.map(([k, v], i) => `<div class="${i === 5 ? 'hl' : ''}"><span>${k}</span><b class="num ${v < 0 ? 'neg' : ''}">${money(v)}</b></div>`).join('')}</div>
+    <div class="strip ${strip.length === 7 ? 's7' : ''}">${strip.map(([k, v], i) => `<div class="${i === strip.length - 1 ? 'hl' : ''}"><span>${k}</span><b class="num ${v < 0 ? 'neg' : ''}">${money(v)}</b></div>`).join('')}</div>
     <div class="card tbl-card"><div class="xls-scroll"><table class="xls x3">
-      <thead><tr><th class="dcol">날짜</th>${vcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">생활비</th><th class="gap"></th>${fcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">고정비</th></tr></thead>
+      <thead><tr><th class="dcol">날짜</th>${vcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">생활비</th><th class="gap"></th>${fcols.map(c => `<th>${esc(c)}</th>`).join('')}<th class="sum">고정비</th>${hasSp ? '<th class="gap"></th><th class="sum">특별</th>' : ''}</tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><th class="dcol">합계</th>${vcols.map(c => `<td>${f2(tot(c))}</td>`).join('')}<td class="sum">${f2(s.expense)}</td><td class="gap"></td>${fcols.map(c => `<td>${f2(ftot(c))}</td>`).join('')}<td class="sum">${f2(s.fixed)}</td></tr></tfoot>
+      <tfoot><tr><th class="dcol">합계</th>${vcols.map(c => `<td>${f2(tot(c))}</td>`).join('')}<td class="sum">${f2(s.expense)}</td><td class="gap"></td>${fcols.map(c => `<td>${f2(ftot(c))}</td>`).join('')}<td class="sum">${f2(s.fixed)}</td>${hasSp ? `<td class="gap"></td><td class="sum">${f2(s.special)}</td>` : ''}</tr></tfoot>
     </table></div></div>
     <details class="card more" ${S.statsOpen ? 'open' : ''}><summary>통계 더 보기</summary>
       <div class="more2"><div><div class="mh">생활비 카테고리 (${isCur ? `지난달 1~${dEl}일과 비교` : '지난달과 비교'})</div>
         <table class="plain st"><thead><tr><th></th><th>이번 달</th><th>횟수</th><th>1회 평균</th><th>지난달</th><th>차이</th></tr></thead><tbody>${statRows}</tbody></table></div>
-      <div><div class="mh">월별</div><table class="plain st"><thead><tr><th></th><th>수입</th><th>생활비</th><th>고정비</th><th>저축</th></tr></thead><tbody>${mRows}</tbody></table></div></div>
+      <div><div class="mh">월별</div><table class="plain st"><thead><tr><th></th><th>수입</th><th>생활비</th><th>고정비</th><th>특별</th><th>저축</th></tr></thead><tbody>${mRows}</tbody></table></div></div>
     </details></div>`;
   view.querySelector('details.more').ontoggle = e => S.statsOpen = e.target.open;
   view.querySelectorAll('[data-cell]').forEach(td => td.onclick = () => {
@@ -421,33 +468,38 @@ function renderSheet() {
     box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { box.hidden = true; openSheet(S.tx.find(t => t.id === b.dataset.id)); });
     $('#cellAdd').onclick = () => { box.hidden = true; openSheet(null, { date: d, kind, cat }); };
   });
+  view.querySelectorAll('[data-sp]').forEach(td => td.onclick = () => { const d = td.dataset.sp, items = S.tx.filter(t => t.kind === 'special' && t.date === d);
+    if (!items.length) return openSheet(null, { date: d, kind: 'special' }); if (items.length === 1) return openSheet(items[0]);
+    alertBox(`<h3>${+d.slice(5, 7)}/${+d.slice(8)} · 특별 지출</h3><div class="pop-list">${items.map(itemHTML).join('')}</div>`);
+    const box = $('#infoBox'); box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { box.hidden = true; openSheet(S.tx.find(t => t.id === b.dataset.id)); }); });
   const tr = view.querySelector('tr.today'); if (tr) { const sc = view.querySelector('.xls-scroll'); sc.scrollTop = Math.max(0, tr.offsetTop - sc.clientHeight / 2); }
 }
 
 function renderList() {
   const list = monthTx(S.month);
-  const cats = ['all', 'income', 'fixed', ...S.settings.categories];
+  const cats = ['all', 'income', 'fixed', ...(list.some(t => t.kind === 'special') ? ['special'] : []), ...S.settings.categories];
   const f = S.listFilter, q = (S.q || '').toLowerCase(), cal = S.listView === 'cal';
   if (S.selDay && ym(S.selDay) !== S.month) S.selDay = null;
-  const filtered = list.filter(t => f === 'all' || (f === 'income' ? t.kind === 'income' : f === 'fixed' ? t.kind === 'fixed' : t.cat === f && t.kind === 'expense'))
-    .filter(t => !q || (t.cat + ' ' + catLabel(t) + ' ' + (t.memo || '') + ' ' + t.amount).toLowerCase().includes(q))
+  const filtered = list.filter(t => f === 'all' || (f === 'income' ? t.kind === 'income' : f === 'fixed' ? t.kind === 'fixed' : f === 'special' ? t.kind === 'special' : t.cat === f && t.kind === 'expense'))
+    .filter(t => !q || (t.cat + ' ' + catLabel(t) + ' ' + (t.trip || '') + ' ' + (t.memo || '') + ' ' + t.amount).toLowerCase().includes(q))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
   const shown = cal && S.selDay ? filtered.filter(t => t.date === S.selDay) : filtered;
   const total = shown.reduce((a, t) => a + (t.kind === 'income' ? 0 : t.amount), 0);
   const inc = shown.reduce((a, t) => a + (t.kind === 'income' ? t.amount : 0), 0);
   const toggle = `<div class="seg view-seg"><button data-lv="list" class="${cal ? '' : 'on'}">목록</button><button data-lv="cal" class="${cal ? 'on' : ''}">달력</button></div>`;
-  const filters = `<div class="filters">${cats.map(c => `<button class="chip ${f === c ? 'on' : ''}" data-f="${esc(c)}">${{ all: '전체', income: '수입', fixed: '고정비' }[c] || esc(c)}</button>`).join('')}</div>`;
+  const filters = `<div class="filters">${cats.map(c => `<button class="chip ${f === c ? 'on' : ''}" data-f="${esc(c)}">${{ all: '전체', income: '수입', fixed: '고정비', special: '특별' }[c] || esc(c)}</button>`).join('')}</div>`;
   const summary = `${cal && S.selDay ? `<b>${+S.selDay.slice(5, 7)}/${+S.selDay.slice(8)} (${WD[parseD(S.selDay).getDay()]})</b> <button class="link" id="clrDay">전체 보기</button> · ` : ''}${shown.length}건 · 지출 ${money(total)}${inc ? ` · 수입 ${money(inc)}` : ''}`;
+  const mvBtn = ` · <button class="link" id="mvSp">여행 지출 한 번에 옮기기</button>`;
   const calBlock = cal ? calHTML(S.month, filtered) : '';
   if (wide()) {
     view.innerHTML = `${quickHTML()}<div class="list-head">${toggle}${filters}<input id="q" class="search" placeholder="검색 (메모·카테고리·금액)" value="${esc(S.q || '')}"></div>
-      ${calBlock}<div class="small" style="margin:0 2px 8px">${summary}</div>
+      ${calBlock}<div class="small" style="margin:0 2px 8px">${summary}${mvBtn}</div>
       <div class="card" style="padding:4px 8px">${shown.length ? tableHTML(shown) : '<div class="empty">기록이 없어요</div>'}</div>`;
     $('#q').oninput = e => { S.q = e.target.value; const pos = e.target.selectionStart; renderList(); const i = $('#q'); i.focus(); i.setSelectionRange(pos, pos); };
     bindQuick();
   } else {
     const byDay = {}; shown.forEach(t => (byDay[t.date] ||= []).push(t));
-    view.innerHTML = `<div class="list-head">${toggle}</div>${filters}${calBlock}<div class="small" style="margin:0 2px 6px">${summary}</div>
+    view.innerHTML = `<div class="list-head">${toggle}</div>${filters}${calBlock}<div class="small" style="margin:0 2px 6px">${summary}${mvBtn}</div>
     ${Object.keys(byDay).length ? Object.entries(byDay).map(([d, ts]) => {
       const sp = ts.filter(t => t.kind !== 'income').reduce((a, t) => a + t.amount, 0);
       return `<div class="day"><div class="day-h"><span>${+d.slice(8)}일 (${WD[parseD(d).getDay()]})</span><span class="num">${sp ? money(sp) : ''}</span></div><div class="card" style="padding:4px 12px">${ts.map(itemHTML).join('')}</div></div>`;
@@ -457,6 +509,7 @@ function renderList() {
   view.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { S.listView = b.dataset.lv; S.selDay = null; render(); });
   view.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { S.selDay = S.selDay === b.dataset.day ? null : b.dataset.day; render(); });
   $('#clrDay') && ($('#clrDay').onclick = () => { S.selDay = null; render(); });
+  $('#mvSp').onclick = moveToSpecialDialog;
   bindItems();
 }
 
@@ -1194,12 +1247,15 @@ function download(name, text, type) {
 }
 
 /* ───────────── add / edit sheet ───────────── */
-function catsFor(kind) { return kind === 'income' ? ['AU', 'KR'] : kind === 'fixed' ? S.settings.fixedCats : S.settings.categories; }
+function catsFor(kind) { return kind === 'income' ? ['AU', 'KR'] : kind === 'fixed' ? S.settings.fixedCats : kind === 'special' ? [...new Set([...S.settings.categories, ...SPECIAL_EXTRA])] : S.settings.categories; }
 function drawChips() {
   const list = catsFor(S.kind); if (!list.includes(S.cat)) S.cat = null;
   $('#catChips').innerHTML = list.map(c => `<button class="chip ${S.cat === c ? 'on' : ''}" data-c="${esc(c)}" style="${S.cat === c && S.kind !== 'income' ? `background:${colorOf(c)};color:#fff` : ''}">${esc(c)}</button>`).join('');
   $('#catChips').querySelectorAll('[data-c]').forEach(b => b.onclick = () => { S.cat = b.dataset.c; drawChips(); });
   document.querySelectorAll('#kindSeg button').forEach(b => b.classList.toggle('on', b.dataset.kind === S.kind));
+  $('#tripRow').hidden = S.kind !== 'special';
+  if (S.kind === 'special' && !$('#trip').value) $('#trip').value = lastTrip();
+  $('#tripList2').innerHTML = tripNames().map(n => `<option value="${esc(n)}">`).join('');
 }
 function updSum() { const v = $('#amt').value, x = evalAmt(v); $('#amtSum').innerHTML = /[+-]/.test(v.replace(/^-/, '')) ? (x === null ? '계산할 수 없는 식' : `= ${money(x)}`) : '&nbsp;'; }
 function openSheet(t, pre = {}) {
@@ -1209,6 +1265,7 @@ function openSheet(t, pre = {}) {
   $('#amt').value = t ? (t.expr || t.amount) : '';
   $('#date').value = t?.date || pre.date || (S.month === ym(todayStr()) ? todayStr() : S.month + '-01');
   $('#memo').value = t?.memo || '';
+  $('#trip').value = t?.trip || '';
   $('#delBtn').hidden = !t; $('#dupBtn').hidden = !t;
   $('#favBox').innerHTML = t ? '' : favHTML();
   $('#favBox').querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => { const d = $('#date').value; closeSheet(); await addFav(b, d); });
@@ -1230,6 +1287,7 @@ async function saveSheet() {
   if (/[+]|.-/.test(raw.replace(/\s/g, ''))) t.expr = raw.replace(/\s/g, ''); else delete t.expr;
   if (S.kind === 'income') { t.src = S.cat; t.cat = t.pay ? t.cat : (S.cat === 'KR' ? 'KR 송금' : 'AU 수입'); }
   else { t.cat = S.cat; delete t.src; delete t.pay; }
+  if (S.kind === 'special') { t.trip = $('#trip').value.trim() || '기타 특별 지출'; } else delete t.trip;
   closeSheet();
   await store.saveTx(t);
   if (ym(date) !== S.month) { S.month = ym(date); render(); }
@@ -1268,10 +1326,11 @@ function bindChrome() {
     undoable(`오늘 날짜로 복제됨 · ${t.cat} ${money(t.amount)}`, () => store.deleteTx(t.id));
   };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
-  // swipe months on home/list
-  let x0 = null; view.addEventListener('touchstart', e => x0 = e.touches[0].clientX, { passive: true });
-  view.addEventListener('touchend', e => { if (x0 === null || S.tab === 'settings') return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
-    if (Math.abs(dx) > 80) { S.month = addMonths(S.month, dx < 0 ? 1 : -1); render(); } }, { passive: true });
+  // 빈 곳을 옆으로 밀면 달 이동. 표처럼 옆으로 스크롤되는 곳·입력칸에서 시작하면 무시
+  const hScroll = el => { for (; el && el !== view; el = el.parentElement) { if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName)) return true; if (el.scrollWidth > el.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(el).overflowX)) return true; } return false; };
+  let t0 = null; view.addEventListener('touchstart', e => { const t = e.touches[0]; t0 = e.touches.length > 1 || hScroll(e.target) ? null : { x: t.clientX, y: t.clientY }; }, { passive: true });
+  view.addEventListener('touchend', e => { if (!t0 || S.tab === 'settings' || S.tab === 'super') return; const t = e.changedTouches[0], dx = t.clientX - t0.x, dy = t.clientY - t0.y; t0 = null;
+    if (Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy) * 2.5) { S.month = addMonths(S.month, dx < 0 ? 1 : -1); render(); } }, { passive: true });
   window.addEventListener('online', () => store?.mode === 'cloud' && setSync('ok'));
   window.addEventListener('offline', () => store?.mode === 'cloud' && setSync('off'));
 }
