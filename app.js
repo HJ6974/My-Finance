@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { FireStore } from './cloud.js';
-const APP_VERSION = 'v35';
+const APP_VERSION = 'v36';
 
 /* ───────────── defaults ───────────── */
 const DEFAULT_SETTINGS = {
@@ -108,7 +108,7 @@ function colorOf(cat) {
 /* ───────────── recurring fixed costs ───────────── */
 function nextDate(rule, fromStr) {
   const d = parseD(fromStr);
-  if (rule.freq === 'weekly') { d.setDate(d.getDate() + 7); return dstr(d); }
+  if (rule.freq === 'weekly' || rule.freq === 'fortnightly') { d.setDate(d.getDate() + (rule.freq === 'weekly' ? 7 : 14)); return dstr(d); }
   const y = d.getFullYear(), m = d.getMonth() + 1;
   const nm = new Date(y, m, 1); const dim = new Date(nm.getFullYear(), nm.getMonth() + 1, 0).getDate();
   return dstr(new Date(nm.getFullYear(), nm.getMonth(), Math.min(rule.dom, dim)));
@@ -1115,12 +1115,12 @@ function renderSettings() {
       <p class="p" style="margin-bottom:0">이미 저장된 주급은 저장 당시 시급으로 남아 있어요. 세금 면제 한도(tax-free threshold)는 보통 한 직장에서만 신청하니, 나머지 직장은 실제 페이슬립의 PAYG 비율에 맞춰 넣어 주세요.</p>
     </div>
     </div><div class="set-col"><div class="card"><div class="h2">반복 고정비 <span class="label">날짜가 되면 자동 등록</span></div>
-      ${(s.recurring || []).map(r => `<div class="set-row"><span><b>${esc(r.cat)}</b> ${money(r.amount)}${r.memo ? ' · ' + esc(r.memo) : ''}<br><span class="small">${r.freq === 'weekly' ? `매주 ${dowN[r.dow]}요일` : `매월 ${r.dom}일`} · 다음 ${r.next}</span></span>
+      ${(s.recurring || []).map(r => `<div class="set-row"><span><b>${esc(r.cat)}</b> ${money(r.amount)}${r.memo ? ' · ' + esc(r.memo) : ''}<br><span class="small">${r.freq === 'weekly' ? `매주 ${dowN[r.dow]}요일` : r.freq === 'fortnightly' ? `2주마다 ${dowN[parseD(r.next).getDay()]}요일` : `매월 ${r.dom}일`} · 다음 ${r.next}</span></span>
         <button class="ghost danger" style="margin:0" data-delrec="${r.id}">삭제</button></div>`).join('') || '<div class="empty" style="padding:8px">없음</div>'}
       <div class="form-grid" style="margin-top:10px">
         <label>항목<select id="rCat">${s.fixedCats.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
         <label>금액 ($)<input inputmode="decimal" id="rAmt" placeholder="290"></label>
-        <label>주기<select id="rFreq"><option value="weekly">매주</option><option value="monthly">매월</option></select></label>
+        <label>주기<select id="rFreq"><option value="weekly">매주</option><option value="fortnightly">2주마다</option><option value="monthly">매월</option></select></label>
         <label id="rWhenL">요일<select id="rWhen">${dowN.map((d, i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>${d}요일</option>`).join('')}</select></label>
         <label style="grid-column:1/-1">메모 (선택)<input id="rMemo" placeholder="예: Electricity"></label>
       </div>
@@ -1147,6 +1147,7 @@ function renderSettings() {
   const v = id => $(id).value;
   $('#rFreq').onchange = () => {
     const w = v('#rFreq') === 'weekly';
+    if (v('#rFreq') === 'fortnightly') { $('#rWhenL').innerHTML = `다음 날짜<input type="date" id="rWhen" value="${todayStr()}">`; return; }
     $('#rWhenL').innerHTML = w ? `요일<select id="rWhen">${dowN.map((d, i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>${d}요일</option>`).join('')}</select>`
       : `날짜<select id="rWhen">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}일</option>`).join('')}</select>`;
   };
@@ -1154,9 +1155,10 @@ function renderSettings() {
     const amt = evalAmt(v('#rAmt')); if (!amt) return toast('금액을 입력하세요');
     const freq = v('#rFreq'), when = +v('#rWhen'), t = parseD(todayStr());
     let next;
-    if (freq === 'weekly') { const d = new Date(t); d.setDate(d.getDate() + ((when - d.getDay() + 7) % 7)); next = dstr(d); }
+    if (freq === 'fortnightly') { next = v('#rWhen'); if (!next) return toast('다음 날짜를 골라 주세요'); if (next < todayStr()) { let d = next; while (d < todayStr()) d = nextDate({ freq }, d); next = d; } }
+    else if (freq === 'weekly') { const d = new Date(t); d.setDate(d.getDate() + ((when - d.getDay() + 7) % 7)); next = dstr(d); }
     else { const dim = daysInMonth(ym(todayStr())); let d = new Date(t.getFullYear(), t.getMonth(), Math.min(when, dim)); if (d < t) { d = new Date(t.getFullYear(), t.getMonth() + 1, 1); d.setDate(Math.min(when, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } next = dstr(d); }
-    const r = { id: uid(), cat: v('#rCat'), amount: amt, memo: v('#rMemo').trim(), freq, next, ...(freq === 'weekly' ? { dow: when } : { dom: when }) };
+    const r = { id: uid(), cat: v('#rCat'), amount: amt, memo: v('#rMemo').trim(), freq, next, ...(freq === 'weekly' ? { dow: when } : freq === 'fortnightly' ? { dow: parseD(next).getDay() } : { dom: when }) };
     await store.saveSettings({ ...S.settings, recurring: [...(S.settings.recurring || []), r] }); toast('추가됨 · 다음 등록일 ' + next);
   };
   view.querySelectorAll('[data-delrec]').forEach(b => b.onclick = async () => {
